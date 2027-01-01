@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://rata.digitraffic.fi; img-src 'self' data: https://server.arcgisonline.com https://a.tiles.openrailwaymap.org https://b.tiles.openrailwaymap.org https://c.tiles.openrailwaymap.org https://avoinapi.vaylapilvi.fi; font-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Junaliikenne · TrainPulse</title>
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Suomen rautatieliikenteen reaaliaikainen seuranta, kartta, asemataulu, kulkukaavio ja täsmällisyystilastot vuodesta 2020.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Junaliikenne · TrainPulse">
+<meta property="og:description" content="Suomen rautatieliikenteen reaaliaikainen seuranta, kartta, asemataulu, kulkukaavio ja täsmällisyystilastot vuodesta 2020.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="preload" href="assets/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<script src="assets/pulse-theme.js"></script>
+<link rel="stylesheet" href="assets/pulse-shell.css">
+<link rel="stylesheet" href="assets/leaflet.css">
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body>
+<a class="skip-link" href="#main-content">Siirry sisältöön</a>
+<div class="wrap">
+  <div class="pulse-bar">
+    <a class="pulse-brand" href="/"><span aria-hidden="true">←</span><span class="pulse-brand-dot" aria-hidden="true"></span><span>Pulse</span></a>
+    <nav class="pulse-nav" aria-label="Pulse-sovellukset"><a class="pulse-link" href="/">Etusivu</a><a class="pulse-link" href="/legalpulse-data/">LegalPulse</a><a class="pulse-link" href="/safetypulse-data/">SafetyPulse</a><a class="pulse-link" href="/secpulse-data/">SecPulse</a><a class="pulse-link" href="/trainpulse-data/" aria-current="page">TrainPulse</a></nav>
+  </div>
+  <header class="top">
+    <div>
+      <div class="eyebrow">Reaaliaikainen junaliikenne ja täsmällisyystilastot (Digitraffic)</div>
+      <h1>Junaliikenne</h1>
+    </div>
+    <div class="status">
+      <span class="stat-chip" id="status" aria-live="polite"><span class="dot" id="dot"></span><span id="statusText">Ladataan tietoja…</span></span>
+      <button class="icon-btn" id="themeBtn" type="button"></button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Näkymät">
+    <button class="tab" role="tab" id="tabbtn-tilanne" data-tab="tilanne" aria-controls="tab-tilanne" type="button">Tilannekuva</button>
+    <button class="tab" role="tab" id="tabbtn-asemat" data-tab="asemat" aria-controls="tab-asemat" type="button">Asemataulu</button>
+    <button class="tab" role="tab" id="tabbtn-kartta" data-tab="kartta" aria-controls="tab-kartta" type="button">Kartta</button>
+    <button class="tab" role="tab" id="tabbtn-junat" data-tab="junat" aria-controls="tab-junat" type="button">Junatiedot</button>
+    <button class="tab" role="tab" id="tabbtn-kaavio" data-tab="kaavio" aria-controls="tab-kaavio" type="button">Kulkukaavio</button>
+    <button class="tab" role="tab" id="tabbtn-tilastot" data-tab="tilastot" aria-controls="tab-tilastot" type="button">Tilastot</button>
+  </nav>
+
+  <main id="main-content" tabindex="-1">
+    <!-- 1. TILANNEKUVA -->
+    <div class="tabpanel" id="tab-tilanne" role="tabpanel" aria-labelledby="tabbtn-tilanne" hidden>
+      <section class="summary" aria-label="Liikennetilanne">
+        <div class="panel picture">
+          <div class="eyebrow">Live-seuranta · Suomen rataverkko</div>
+          <h2 id="liveTitle">Haetaan junatietoja…</h2>
+          <p id="liveText" class="muted">Yhdistetään Digitrafficin reaaliaikaiseen rajapintaan. Tiedot päivittyvät automaattisesti 15 sekunnin välein.</p>
+          <div class="tp-actions">
+            <button class="btn btn-sm" id="liveRefreshBtn" type="button">Päivitä nyt</button>
+            <span class="tp-inline-meta" id="liveMeta"></span>
+          </div>
+        </div>
+        <div class="kpis four" id="liveKpis" aria-live="polite"></div>
+      </section>
+
+      <section class="two-eq" id="liveFavSection" hidden>
+        <div class="panel">
+          <header>
+            <h2>Suosikkiasemat</h2>
+            <span class="eyebrow">Paikallinen valinta</span>
+          </header>
+          <div class="chips" id="liveFavStations"></div>
+        </div>
+        <div class="panel">
+          <header>
+            <h2>Suosikkijunat</h2>
+            <span class="eyebrow">Paikallinen valinta</span>
+          </header>
+          <div class="chips" id="liveFavTrains"></div>
+        </div>
+      </section>
+
+      <section class="two">
+        <div class="panel">
+          <header>
+            <h2>Suurimmat myöhästymiset juuri nyt</h2>
+            <span class="eyebrow">Top 10</span>
+          </header>
+          <div id="topDelaysList" class="tp-bars-list"></div>
+        </div>
+        <div class="panel">
+          <header>
+            <h2>Matkustajatiedotteet</h2>
+            <span class="eyebrow" id="msgCountLabel">Aktiiviset</span>
+          </header>
+          <div id="messagesList" class="tp-msg-list"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <header>
+          <div>
+            <h2>Matkalla olevat junat</h2>
+            <span class="eyebrow" id="liveTableSub">Valitse juna avataksesi pysähdysaikataulun ja kokoonpanon</span>
+          </div>
+          <div class="controls">
+            <div class="chips" id="liveCatFilter" role="group" aria-label="Junaluokka">
+              <button class="chip" data-live-cat="PASSENGER" aria-pressed="true" type="button">Henkilöjunat</button>
+              <button class="chip" data-live-cat="CARGO" aria-pressed="false" type="button">Tavarajunat</button>
+              <button class="chip" data-live-cat="DELAYED" aria-pressed="false" type="button">Myöhässä (&gt; 5 min)</button>
+            </div>
+          </div>
+        </header>
+        <div class="tp-table-wrap">
+          <table class="tp-table" id="liveTrainsTable">
+            <thead>
+              <tr>
+                <th><button class="tp-sort" data-sort="train" type="button">Juna</button></th>
+                <th><button class="tp-sort" data-sort="category" type="button">Luokka</button></th>
+                <th><button class="tp-sort" data-sort="origin" type="button">Reitti</button></th>
+                <th><button class="tp-sort" data-sort="delay" type="button">Viive</button></th>
+                <th><button class="tp-sort" data-sort="status" type="button">Tila</button></th>
+              </tr>
+            </thead>
+            <tbody id="liveTrainsBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- 2. ASEMATAULU -->
+    <div class="tabpanel" id="tab-asemat" role="tabpanel" aria-labelledby="tabbtn-asemat" hidden>
+      <section class="panel">
+        <div class="tp-toolbar">
+          <div class="tp-search-box">
+            <label class="tp-field-label" for="stationSearchInput">Hae asemaa</label>
+            <input id="stationSearchInput" class="tp-input" type="search" placeholder="Esim. Helsinki, Tampere, HKI, TPE…" autocomplete="off">
+            <div id="stationSuggestions" class="tp-suggestions" role="listbox" aria-label="Asemaehdotukset" hidden></div>
+          </div>
+          <div class="controls">
+            <div class="chips" id="stationCatFilter" role="group" aria-label="Suodata junatyypit">
+              <button class="chip" data-st-cat="ALL" aria-pressed="true" type="button">Kaikki</button>
+              <button class="chip" data-st-cat="PASSENGER" aria-pressed="false" type="button">Henkilöjunat</button>
+              <button class="chip" data-st-cat="CARGO" aria-pressed="false" type="button">Tavarajunat</button>
+            </div>
+            <button class="btn btn-sm" id="stationFavBtn" type="button" hidden>Lisää suosikkeihin</button>
+          </div>
+        </div>
+        <div id="stationFavBar" class="tp-fav-row" hidden>
+          <span class="eyebrow">Suosikit:</span>
+          <div class="chips" id="stationFavChips"></div>
+        </div>
+      </section>
+
+      <div id="stationEmpty" class="panel tp-empty">
+        Valitse asema hakukentästä tai suosikeista nähdäksesi saapuvat ja lähtevät junat.
+      </div>
+
+      <section class="two-eq" id="stationBoards" hidden>
+        <div class="panel">
+          <header>
+            <div>
+              <h2>Saapuvat</h2>
+              <span class="eyebrow" id="arrSub"></span>
+            </div>
+          </header>
+          <div class="tp-table-wrap">
+            <table class="tp-table">
+              <thead>
+                <tr>
+                  <th>Aika</th>
+                  <th>Juna</th>
+                  <th>Lähtöasema</th>
+                  <th>Raide</th>
+                  <th>Viive</th>
+                </tr>
+              </thead>
+              <tbody id="arrBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <header>
+            <div>
+              <h2>Lähtevät</h2>
+              <span class="eyebrow" id="depSub"></span>
+            </div>
+          </header>
+          <div class="tp-table-wrap">
+            <table class="tp-table">
+              <thead>
+                <tr>
+                  <th>Aika</th>
+                  <th>Juna</th>
+                  <th>Määräasema</th>
+                  <th>Raide</th>
+                  <th>Viive</th>
+                </tr>
+              </thead>
+              <tbody id="depBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 3. KARTTA -->
+    <div class="tabpanel" id="tab-kartta" role="tabpanel" aria-labelledby="tabbtn-kartta" hidden>
+      <section class="panel tp-map-panel">
+        <header>
+          <div>
+            <h2>Live-kartta</h2>
+            <span class="eyebrow" id="mapStats">Ladataan junien sijainteja…</span>
+          </div>
+          <div class="controls tp-map-controls">
+            <label class="tp-check"><input type="checkbox" id="mapDelayedOnly"> Vain myöhässä (&gt; 5 min)</label>
+            <label class="tp-check"><input type="checkbox" id="mapLayerRail" checked> Rataverkko (OpenRailwayMap)</label>
+            <label class="tp-check"><input type="checkbox" id="mapLayerVayla"> Väylävirasto WMS</label>
+            <label class="tp-check"><input type="checkbox" id="mapDarkTiles"> Tumma karttataso</label>
+            <button class="btn btn-sm" id="mapRefreshBtn" type="button">Päivitä</button>
+          </div>
+        </header>
+        <div id="mapContainer" class="tp-map-container" role="application" aria-label="Suomen rautatieliikenteen live-kartta"></div>
+        <div class="legend">
+          <span class="tp-leg-item"><i class="tp-leg-dot is-ok"></i>Aikataulussa</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-late"></i>Myöhässä (&gt; 5 min)</span>
+          <span>· Tiedot päivittyvät 10 s välein. Klikkaa junaa nähdäksesi nopeuden ja linkin junatietoihin.</span>
+        </div>
+      </section>
+    </div>
+
+    <!-- 4. JUNATIEDOT & HAKU -->
+    <div class="tabpanel" id="tab-junat" role="tabpanel" aria-labelledby="tabbtn-junat" hidden>
+      <section class="panel">
+        <header>
+          <div>
+            <h2>Hae yksittäistä junaa</h2>
+            <span class="eyebrow">Pysähdysaikataulu, raiteet, viivesyyt ja kalustokokoonpano</span>
+          </div>
+          <button class="btn btn-sm" id="trainFavBtn" type="button" hidden>Lisää suosikkeihin</button>
+        </header>
+        <div class="tp-toolbar">
+          <label class="tp-field">
+            <span class="tp-field-label">Junan numero</span>
+            <input id="trainNumInput" class="tp-input tp-input-num" type="number" min="1" placeholder="Esim. 27">
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Lähtöpäivä</span>
+            <input id="trainDateInput" class="tp-input" type="date">
+          </label>
+          <button class="btn btn-primary" id="trainLoadBtn" type="button">Hae juna</button>
+        </div>
+        <div id="trainFavBar" class="tp-fav-row" hidden>
+          <span class="eyebrow">Suosikit:</span>
+          <div class="chips" id="trainFavChips"></div>
+        </div>
+      </section>
+
+      <div id="trainResult" hidden>
+        <section class="panel" id="trainHeaderCard"></section>
+        <section class="panel" id="trainCompCard" hidden>
+          <header>
+            <h2>Kalustokokoonpano</h2>
+            <span class="eyebrow" id="trainCompSub"></span>
+          </header>
+          <div id="trainCompBody" class="tp-comp-grid"></div>
+        </section>
+        <section class="panel">
+          <header>
+            <h2>Aikataulu ja pysähdykset</h2>
+            <span class="eyebrow" id="trainRowsSub"></span>
+          </header>
+          <div class="tp-table-wrap">
+            <table class="tp-table">
+              <thead>
+                <tr>
+                  <th>Asema</th>
+                  <th>Tapahtuma</th>
+                  <th>Aikataulu</th>
+                  <th>Ennuste / toteutunut</th>
+                  <th>Raide</th>
+                  <th>Viive</th>
+                </tr>
+              </thead>
+              <tbody id="trainRowsBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <header>
+          <div>
+            <h2>Tarkennettu haku matkalla olevista junista</h2>
+            <span class="eyebrow" id="advCountLabel">Suodata operaattorin, luokan, tyypin tai viiveen mukaan</span>
+          </div>
+        </header>
+        <div class="tp-adv-filters">
+          <label class="tp-field">
+            <span class="tp-field-label">Luokka</span>
+            <select id="advCategory" class="tp-select">
+              <option value="">Kaikki</option>
+              <option value="Long-distance">Kaukoliikenne</option>
+              <option value="Commuter">Lähiliikenne</option>
+              <option value="Cargo">Tavaraliikenne</option>
+            </select>
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Operaattori</span>
+            <input id="advOperator" class="tp-input" type="text" placeholder="Esim. vr">
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Junatyyppi</span>
+            <input id="advType" class="tp-input" type="text" placeholder="Esim. IC, S, HL, T">
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Min. viive (min)</span>
+            <input id="advMinDelay" class="tp-input tp-input-num" type="number" min="0" value="0">
+          </label>
+          <button class="btn btn-sm" id="advSearchBtn" type="button">Suodata</button>
+        </div>
+        <div class="tp-table-wrap">
+          <table class="tp-table">
+            <thead>
+              <tr>
+                <th>Juna</th>
+                <th>Operaattori</th>
+                <th>Luokka</th>
+                <th>Reitti</th>
+                <th>Viive</th>
+              </tr>
+            </thead>
+            <tbody id="advBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- 5. KULKUKAAVIO -->
+    <div class="tabpanel" id="tab-kaavio" role="tabpanel" aria-labelledby="tabbtn-kaavio" hidden>
+      <section class="panel">
+        <header>
+          <div>
+            <h2>Graafinen kulkukaavio</h2>
+            <span class="eyebrow">Junien aikatauluviivat valitulla rataosuudella (aika × asemat)</span>
+          </div>
+        </header>
+        <div class="tp-adv-filters">
+          <label class="tp-field">
+            <span class="tp-field-label">Lähtöasema</span>
+            <select id="graphOrigin" class="tp-select"></select>
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Määräasema</span>
+            <select id="graphDest" class="tp-select"></select>
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Päivämäärä</span>
+            <input id="graphDate" class="tp-input" type="date">
+          </label>
+          <label class="tp-check tp-check-inline"><input type="checkbox" id="graphPassenger" checked> Henkilöjunat</label>
+          <label class="tp-check tp-check-inline"><input type="checkbox" id="graphCargo"> Tavarajunat</label>
+          <button class="btn btn-primary" id="graphDrawBtn" type="button">Piirrä kaavio</button>
+        </div>
+      </section>
+      <section class="panel">
+        <header>
+          <h2 id="graphTitle">Valitse rataosuus ja piirrä kaavio</h2>
+          <span class="eyebrow" id="graphSub"></span>
+        </header>
+        <div id="graphCanvas" class="tp-chart-scroll"></div>
+        <div class="legend">
+          <span class="tp-leg-item"><i class="tp-leg-dot is-ok"></i>Aikataulussa</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-cargo"></i>Tavarajuna</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-late"></i>Myöhässä (&gt; 5 min)</span>
+          <span>· Pystyviiva kuvaa nykyhetkeä.</span>
+        </div>
+      </section>
+    </div>
+
+    <!-- 6. TILASTOT -->
+    <div class="tabpanel" id="tab-tilastot" role="tabpanel" aria-labelledby="tabbtn-tilastot" hidden>
+      <section class="panel">
+        <div class="subbar">
+          <div class="chips" id="statsCatChips" role="group" aria-label="Tilastokategoria">
+            <button class="chip" data-st-cat="" aria-pressed="true" type="button">Kaikki junat</button>
+            <button class="chip" data-st-cat="Long-distance" aria-pressed="false" type="button">Kaukoliikenne</button>
+            <button class="chip" data-st-cat="Commuter" aria-pressed="false" type="button">Lähiliikenne</button>
+            <button class="chip" data-st-cat="Cargo" aria-pressed="false" type="button">Tavaraliikenne</button>
+          </div>
+          <div class="controls">
+            <label class="sel" for="statsYearFrom">Alkaen <select id="statsYearFrom"></select></label>
+            <label class="sel" for="statsYearTo">Asti <select id="statsYearTo"></select></label>
+            <label class="sel" for="statsRes">Tarkkuus
+              <select id="statsRes">
+                <option value="monthly" selected>Kuukausi</option>
+                <option value="yearly">Vuosi</option>
+                <option value="weekly">Viikko</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section class="kpis five" id="statsKpis" aria-live="polite"></section>
+
+      <section class="panel" data-card="timeline">
+        <header>
+          <div>
+            <h2>Täsmällisyysaikajana</h2>
+            <span class="eyebrow" id="statsTimelineSub">Osuus junista enintään 5 min myöhässä</span>
+          </div>
+          <div class="controls">
+            <label class="tp-check"><input type="checkbox" id="statsShowAvgDelay"> Näytä keskiviive (min)</label>
+            <button class="btn btn-sm" data-expand="timeline" type="button">Laajenna</button>
+          </div>
+        </header>
+        <div id="chartTimeline" class="tp-chart-box"></div>
+        <div class="legend">
+          <span class="tp-leg-item"><i class="tp-leg-dot is-ok"></i>Täsmällisyys (%)</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-ma"></i>Liukuva keskiarvo</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-warn"></i>Keskiviive (min)</span>
+        </div>
+      </section>
+
+      <section class="panel" data-card="hourly">
+        <header>
+          <div>
+            <h2>Tuntikohtainen täsmällisyys (00–23)</h2>
+            <span class="eyebrow">Lähtöajan mukaan ryhmiteltynä</span>
+          </div>
+          <button class="btn btn-sm" data-expand="hourly" type="button">Laajenna</button>
+        </header>
+        <div id="chartHourly" class="tp-chart-box"></div>
+      </section>
+
+      <section class="two-eq" id="statsGrid">
+        <div class="panel" data-card="buckets">
+          <header>
+            <h2>Viiveiden vakavuusjakauma</h2>
+            <button class="btn btn-sm" data-expand="buckets" type="button">Laajenna</button>
+          </header>
+          <div id="chartBuckets" class="tp-bars-list"></div>
+        </div>
+        <div class="panel" data-card="weekdays">
+          <header>
+            <h2>Viikonpäivävertailu (Ma–Su)</h2>
+            <button class="btn btn-sm" data-expand="weekdays" type="button">Laajenna</button>
+          </header>
+          <div id="chartWeekdays" class="tp-chart-box"></div>
+        </div>
+        <div class="panel" data-card="seasonality">
+          <header>
+            <h2>Vuodenaikavaihtelu (Tammi–Joulu)</h2>
+            <button class="btn btn-sm" data-expand="seasonality" type="button">Laajenna</button>
+          </header>
+          <div id="chartSeasonality" class="tp-chart-box"></div>
+        </div>
+        <div class="panel" data-card="types">
+          <header>
+            <h2>Junatyypit (Top 10)</h2>
+            <button class="btn btn-sm" data-expand="types" type="button">Laajenna</button>
+          </header>
+          <div id="chartTypes" class="tp-table-wrap"></div>
+        </div>
+        <div class="panel" data-card="operators">
+          <header>
+            <h2>Operaattorit</h2>
+            <button class="btn btn-sm" data-expand="operators" type="button">Laajenna</button>
+          </header>
+          <div id="chartOperators" class="tp-bars-list"></div>
+        </div>
+        <div class="panel" data-card="causes">
+          <header>
+            <h2>Yleisimmät myöhästymissyyt (Top 10)</h2>
+            <button class="btn btn-sm" data-expand="causes" type="button">Laajenna</button>
+          </header>
+          <div id="chartCauses" class="tp-bars-list"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer id="foot">
+    Epävirallinen visualisointi ja analyysityökalu. Junadata: © Fintraffic / Digitraffic (CC 4.0 BY). Kartat: © Esri, OpenRailwayMap ja Väylävirasto.
+  </footer>
+</div>
+<div id="tpTooltip" class="tp-tooltip" role="tooltip" hidden></div>
+<script src="assets/pulse-common.js" defer></script>
+<script src="assets/leaflet.js" defer></script>
+<script src="assets/app.js" defer></script>
+</body>
+</html>
