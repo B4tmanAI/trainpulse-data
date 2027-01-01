@@ -42,6 +42,7 @@
     <button class="tab" role="tab" id="tabbtn-tilanne" data-tab="tilanne" aria-controls="tab-tilanne" type="button">Tilannekuva</button>
     <button class="tab" role="tab" id="tabbtn-asemat" data-tab="asemat" aria-controls="tab-asemat" type="button">Asemataulu</button>
     <button class="tab" role="tab" id="tabbtn-kartta" data-tab="kartta" aria-controls="tab-kartta" type="button">Kartta</button>
+    <button class="tab" role="tab" id="tabbtn-verkko" data-tab="verkko" aria-controls="tab-verkko" type="button">Rataverkko</button>
     <button class="tab" role="tab" id="tabbtn-junat" data-tab="junat" aria-controls="tab-junat" type="button">Junatiedot</button>
     <button class="tab" role="tab" id="tabbtn-kaavio" data-tab="kaavio" aria-controls="tab-kaavio" type="button">Kulkukaavio</button>
     <button class="tab" role="tab" id="tabbtn-tilastot" data-tab="tilastot" aria-controls="tab-tilastot" type="button">Tilastot</button>
@@ -159,6 +160,45 @@
         Valitse asema hakukentästä tai suosikeista nähdäksesi saapuvat ja lähtevät junat.
       </div>
 
+      <section class="panel" id="routeSearchPanel">
+        <header>
+          <div>
+            <h2>Seuraava suora juna (A → B)</h2>
+            <span class="eyebrow">Live-aikataulu, raide, viive ja yhteysvälin historiallinen täsmällisyys</span>
+          </div>
+        </header>
+        <div class="tp-route-bar">
+          <label class="tp-field">
+            <span class="tp-field-label">Lähtöasema</span>
+            <select id="routeFrom" class="tp-select"></select>
+          </label>
+          <button class="btn btn-sm tp-swap-btn" id="routeSwapBtn" type="button" title="Vaihda suunta" aria-label="Vaihda lähtö- ja määräasema">⇄</button>
+          <label class="tp-field">
+            <span class="tp-field-label">Määräasema</span>
+            <select id="routeTo" class="tp-select"></select>
+          </label>
+          <button class="btn btn-primary" id="routeSearchBtn" type="button">Hae yhteydet</button>
+          <span class="tp-inline-meta" id="routeHistMeta"></span>
+        </div>
+        <div id="routeResultsCard" class="tp-route-results" hidden>
+          <div class="tp-table-wrap">
+            <table class="tp-table">
+              <thead>
+                <tr>
+                  <th>Lähtö</th>
+                  <th>Saapuminen</th>
+                  <th>Kesto</th>
+                  <th>Juna</th>
+                  <th>Raide</th>
+                  <th>Viive</th>
+                </tr>
+              </thead>
+              <tbody id="routeResultsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <section class="two-eq" id="stationBoards" hidden>
         <div class="panel">
           <header>
@@ -241,7 +281,121 @@
       </section>
     </div>
 
-    <!-- 4. JUNATIEDOT & HAKU -->
+    <!-- 4. RATAVERKKO & HEATMAP -->
+    <div class="tabpanel" id="tab-verkko" role="tabpanel" aria-labelledby="tabbtn-verkko" hidden>
+      <section class="panel">
+        <div class="subbar">
+          <div class="chips" id="netCatChips" role="group" aria-label="Liikenneluokka">
+            <button class="chip" data-net-cat="" aria-pressed="false" type="button">Kaikki</button>
+            <button class="chip" data-net-cat="Cargo" aria-pressed="true" type="button">Tavaraliikenne</button>
+            <button class="chip" data-net-cat="Long-distance" aria-pressed="false" type="button">Kaukoliikenne</button>
+            <button class="chip" data-net-cat="Commuter" aria-pressed="false" type="button">Lähiliikenne</button>
+          </div>
+          <div class="controls">
+            <label class="sel" for="netYearSel">Vuosi <select id="netYearSel"></select></label>
+            <span class="tp-inline-meta" id="netCoverageLabel">Ladataan…</span>
+          </div>
+        </div>
+        <div class="tp-net-controls">
+          <label class="sel" for="netHeatMode">Lämpökartta
+            <select id="netHeatMode">
+              <option value="total" selected>Lähtö + määrä (yhteensä)</option>
+              <option value="origin">Lähtöpaikat</option>
+              <option value="dest">Määräpaikat</option>
+              <option value="growth">Viiveen kasvu (pullonkaulat)</option>
+              <option value="off">Pois</option>
+            </select>
+          </label>
+          <label class="sel" for="netEdgeMode">Rataosuudet
+            <select id="netEdgeMode">
+              <option value="volume" selected>Liikennemäärä</option>
+              <option value="delay">Keskiviive</option>
+              <option value="balance">Suuntatasapaino</option>
+              <option value="off">Pois</option>
+            </select>
+          </label>
+          <label class="tp-check"><input type="checkbox" id="netShowOd" checked> OD-virrat</label>
+          <label class="tp-check"><input type="checkbox" id="netDarkTiles"> Tumma karttataso</label>
+        </div>
+      </section>
+
+      <div id="netEmptyState" class="panel tp-empty" hidden></div>
+
+      <section class="panel tp-map-panel" id="netMapPanel">
+        <header>
+          <div>
+            <h2>Rataverkon käyttö ja solmukohdat</h2>
+            <span class="eyebrow" id="netMapStats">Ladataan verkkodataa…</span>
+          </div>
+          <button class="btn btn-sm" id="netResetHubBtn" type="button" hidden>Tyhjennä valinta</button>
+        </header>
+        <div id="netMapContainer" class="tp-map-container" role="application" aria-label="Suomen rataverkon käyttö- ja lämpökartta"></div>
+        <div class="legend tp-map-legend">
+          <span class="tp-leg-item"><span>Lämpökartta:</span><span class="tp-heat-bar" aria-hidden="true"></span><span>Vähäinen → Keskeinen</span></span>
+          <span class="tp-leg-item"><i class="tp-leg-line is-ok"></i>Rataosuuden kuormitus</span>
+          <span class="tp-leg-item"><i class="tp-leg-line is-od-out"></i>Lähtevät OD-virrat</span>
+          <span class="tp-leg-item"><i class="tp-leg-line is-od-in"></i>Saapuvat OD-virrat</span>
+          <span>· Klikkaa solmukohtaa kartalla tai listoissa.</span>
+        </div>
+      </section>
+
+      <section class="panel" id="netHubCard" hidden>
+        <header>
+          <div>
+            <h2 id="netHubTitle">Valittu solmukohta</h2>
+            <span class="eyebrow" id="netHubSub"></span>
+          </div>
+          <button class="btn btn-sm" id="netHubClearBtn" type="button">Sulje</button>
+        </header>
+        <div class="kpis four" id="netHubKpis"></div>
+        <div class="two-eq tp-net-hub-grid">
+          <div>
+            <h3>Top 10 lähtevät yhteydet</h3>
+            <div id="netHubOutList" class="tp-bars-list"></div>
+          </div>
+          <div>
+            <h3>Top 10 saapuvat yhteydet</h3>
+            <div id="netHubInList" class="tp-bars-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="two-eq" id="netListsTop">
+        <div class="panel">
+          <header>
+            <h2>Top 15 lähtöpaikat</h2>
+            <span class="eyebrow">Klikkaa keskittääksesi kartan</span>
+          </header>
+          <div id="netTopOrigins" class="tp-bars-list"></div>
+        </div>
+        <div class="panel">
+          <header>
+            <h2>Top 15 määräpaikat</h2>
+            <span class="eyebrow">Klikkaa keskittääksesi kartan</span>
+          </header>
+          <div id="netTopDests" class="tp-bars-list"></div>
+        </div>
+      </section>
+
+      <section class="two-eq" id="netListsBottom">
+        <div class="panel">
+          <header>
+            <h2>Top 15 vilkkainta rataosuutta</h2>
+            <span class="eyebrow">Asema–asema -segmentit</span>
+          </header>
+          <div id="netTopEdges" class="tp-table-wrap"></div>
+        </div>
+        <div class="panel">
+          <header>
+            <h2>Pullonkaula-asemat (Top 15)</h2>
+            <span class="eyebrow">Keskimääräinen viiveen kasvu asemavälillä</span>
+          </header>
+          <div id="netBottlenecks" class="tp-table-wrap"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 5. JUNATIEDOT & HAKU -->
     <div class="tabpanel" id="tab-junat" role="tabpanel" aria-labelledby="tabbtn-junat" hidden>
       <section class="panel">
         <header>
@@ -559,6 +713,55 @@
           </div>
         </header>
         <div id="chartWorstDays" class="tp-table-wrap"></div>
+      </section>
+
+      <section class="panel" id="cardRecovery" hidden>
+        <header>
+          <div>
+            <h2>Kirimiskyky (lähtöviive vs. saapumisviive)</h2>
+            <span class="eyebrow" id="recoverySub">Myöhässä lähteneiden (&gt; 5 min) kohtalo pääteasemalla</span>
+          </div>
+        </header>
+        <div id="chartRecovery" class="tp-bars-list"></div>
+      </section>
+
+      <section class="two-eq" id="phase3StatsGrid">
+        <div class="panel" id="cardCommuterLines" hidden>
+          <header>
+            <div>
+              <h2>Lähijunalinjat (A–Z)</h2>
+              <span class="eyebrow">Täsmällisyys sekä ≤ 3 min että ≤ 5 min rajalla</span>
+            </div>
+          </header>
+          <div id="chartCommuterLines" class="tp-table-wrap"></div>
+        </div>
+        <div class="panel" id="cardCorridors" hidden>
+          <header>
+            <div>
+              <h2>Pääradat &amp; yhteysvälit (Top 20)</h2>
+              <span class="eyebrow">Lähtö- vs. saapumisviive ja kirimiskyky</span>
+            </div>
+          </header>
+          <div id="chartCorridors" class="tp-table-wrap"></div>
+        </div>
+        <div class="panel" id="cardDetailedCauses" hidden>
+          <header>
+            <div>
+              <h2>Tarkimmat myöhästymissyyt (Top 15)</h2>
+              <span class="eyebrow">Digitrafficin tarkat alaluokat</span>
+            </div>
+          </header>
+          <div id="chartDetailedCauses" class="tp-bars-list"></div>
+        </div>
+        <div class="panel" id="cardCatCauses" hidden>
+          <header>
+            <div>
+              <h2>Kategoria × Myöhästymissyy</h2>
+              <span class="eyebrow">Top 3 pääsyytä liikenneluokittain</span>
+            </div>
+          </header>
+          <div id="chartCatCauses" class="tp-table-wrap"></div>
+        </div>
       </section>
     </div>
   </main>

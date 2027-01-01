@@ -3,7 +3,7 @@
 
   const API_BASE = "https://rata.digitraffic.fi/api/v1";
   const DIGITRAFFIC_USER = "B4tmanAI/TrainPulse 1.0";
-  const TABS = ["tilanne", "asemat", "kartta", "junat", "kaavio", "tilastot"];
+  const TABS = ["tilanne", "asemat", "kartta", "verkko", "junat", "kaavio", "tilastot"];
   const TAB_KEY = "tp-tab";
   const FAV_STATIONS_KEY = "tp-fav-stations";
   const FAV_TRAINS_KEY = "tp-fav-trains";
@@ -84,6 +84,21 @@
     statsShowCancel: false,
     yoyMetric: "punctuality",
     lastExportRows: [],
+    networkData: null,
+    networkLoading: false,
+    netCat: "Cargo",
+    netYear: "",
+    netHeatMode: "total",
+    netEdgeMode: "volume",
+    netShowOd: true,
+    netSelectedStationIdx: null,
+    netMap: null,
+    netMapLayers: null,
+    netEdgesLayer: null,
+    netHeatLayer: null,
+    netOdLayer: null,
+    netNodesLayer: null,
+    netAggCache: null,
     timers: { live: null, station: null, map: null },
   };
 
@@ -1335,15 +1350,738 @@
   function populateGraphSelects() {
     const orig = $("graphOrigin");
     const dest = $("graphDest");
-    if (!orig || !dest || orig.options.length > 0) return;
+    const rFrom = $("routeFrom");
+    const rTo = $("routeTo");
     const passengerStations = state.stations.filter((s) => s.passengerTraffic);
-    passengerStations.forEach((s) => {
-      const label = `${s.stationName.replace(" asema", "")} (${s.stationShortCode})`;
-      orig.appendChild(el("option", { value: s.stationShortCode, text: label }));
-      dest.appendChild(el("option", { value: s.stationShortCode, text: label }));
+    const fillPair = (a, b) => {
+      if (!a || !b || a.options.length > 0) return;
+      passengerStations.forEach((s) => {
+        const label = `${s.stationName.replace(" asema", "")} (${s.stationShortCode})`;
+        a.appendChild(el("option", { value: s.stationShortCode, text: label }));
+        b.appendChild(el("option", { value: s.stationShortCode, text: label }));
+      });
+      if (a.querySelector('option[value="HKI"]')) a.value = "HKI";
+      if (b.querySelector('option[value="TPE"]')) b.value = "TPE";
+    };
+    fillPair(orig, dest);
+    fillPair(rFrom, rTo);
+  }
+
+  // ---------- 2b. SUORA REITTIHAKU (A -> B) ----------
+  function findCorridorHistory(fromCode, toCode) {
+    const data = state.statsData;
+    if (!data || !data.corridors) return null;
+    let totalAll = 0;
+    let operated = 0;
+    let onTime5 = 0;
+    Object.values(data.corridors).forEach((list) => {
+      (list || []).forEach((row) => {
+        if (row[0] === fromCode && row[1] === toCode) {
+          totalAll += row[2] || 0;
+          operated += row[3] || 0;
+          onTime5 += row[5] || 0;
+        }
+      });
     });
-    if (orig.querySelector('option[value="HKI"]')) orig.value = "HKI";
-    if (dest.querySelector('option[value="TPE"]')) dest.value = "TPE";
+    if (operated < 10) return null;
+    return { operated, punctuality: Math.round((onTime5 / operated) * 1000) / 10, totalAll };
+  }
+
+  async function searchDirectRoute() {
+    const fromCode = $("routeFrom").value;
+    const toCode = $("routeTo").value;
+    const card = $("routeResultsCard");
+    const body = $("routeResultsBody");
+    const meta = $("routeHistMeta");
+    clear(body);
+    if (!fromCode || !toCode || fromCode === toCode) {
+      meta.textContent = "Valitse eri lähtö- ja määräasema.";
+      card.hidden = true;
+      return;
+    }
+    meta.textContent = "Haetaan suoria yhteyksiä…";
+    card.hidden = false;
+    try {
+      await loadStations().catch(() => []);
+      if (!state.statsData) ensureStatsData().catch(() => null);
+      let trains = [];
+      try {
+        trains = await apiGet(`/live-trains/station/${encodeURIComponent(fromCode)}/${encodeURIComponent(toCode)}?include_nonstopping=false`);
+      } catch (err) {
+        const allFrom = await apiGet(`/live-trains/station/${encodeURIComponent(fromCode)}?arrived_trains=0&arriving_trains=0&departed_trains=0&departing_trains=30&include_nonstopping=false`);
+        trains = (Array.isArray(allFrom) ? allFrom : []).filter((t) => {
+          const rows = t.timeTableRows || [];
+          const fi = rows.findIndex((r) => r.stationShortCode === fromCode && r.type === "DEPARTURE" && (r.trainStopping || r.commercialStop));
+          const ti = rows.findIndex((r, idx) => idx > fi && r.stationShortCode === toCode && r.type === "ARRIVAL" && (r.trainStopping || r.commercialStop));
+          return fi !== -1 && ti !== -1;
+        });
+      }
+      const hist = findCorridorHistory(fromCode, toCode);
+      const nowMs = Date.now() - 5 * 60000;
+      const items = [];
+      (Array.isArray(trains) ? trains : []).forEach((t) => {
+        if (!isPassengerTrain(t)) return;
+        const rows = t.timeTableRows || [];
+        const depRow = rows.find((r) => r.stationShortCode === fromCode && r.type === "DEPARTURE");
+        const arrRow = rows.find((r) => r.stationShortCode === toCode && r.type === "ARRIVAL");
+        if (!depRow || !arrRow) return;
+        const depIso = depRow.liveEstimateTime || depRow.scheduledTime;
+        const arrIso = arrRow.liveEstimateTime || arrRow.scheduledTime;
+        const depMs = new Date(depIso).getTime();
+        const arrMs = new Date(arrIso).getTime();
+        if (Number.isNaN(depMs) || Number.isNaN(arrMs) || arrMs <= depMs || depMs < nowMs) return;
+        items.push({ train: t, depRow, arrRow, depIso, arrIso, depMs, durMin: Math.round((arrMs - depMs) / 60000) });
+      });
+      items.sort((a, b) => a.depMs - b.depMs);
+
+      const histText = hist ? ` · Historiallinen täsmällisyys: ${fmtPct(hist.punctuality)} (${fmtNum(hist.operated)} junaa)` : "";
+      meta.textContent = `${items.length} suoraa junaa${histText}`;
+
+      if (!items.length) {
+        body.appendChild(el("tr", null, el("td", { colspan: "6", class: "muted", text: "Ei tulevia suoria junia tällä osuudella." })));
+        return;
+      }
+      items.slice(0, 15).forEach((item) => {
+        const delay = item.depRow.differenceInMinutes || 0;
+        const schedStr = fmtTime(item.depRow.scheduledTime);
+        const estStr = fmtTime(item.depIso);
+        const depCell = el("td", { class: "mono" });
+        if (delay > 0 && estStr !== schedStr) {
+          depCell.appendChild(el("span", { class: "tp-time-orig", text: schedStr }));
+          depCell.appendChild(el("span", { class: "tp-time-est", text: estStr }));
+        } else {
+          depCell.textContent = estStr;
+        }
+        const h = Math.floor(item.durMin / 60);
+        const m = item.durMin % 60;
+        const durStr = h > 0 ? `${h} t ${m} min` : `${m} min`;
+        body.appendChild(
+          el("tr", { class: item.train.cancelled ? "is-cancelled" : "" }, [
+            depCell,
+            el("td", { class: "mono", text: fmtTime(item.arrIso) }),
+            el("td", { class: "mono", text: durStr }),
+            el("td", null, el("button", { class: "tp-train-link", type: "button", text: trainTitle(item.train), on: { click: () => openTrainDetails(item.train.trainNumber, item.train.departureDate) } })),
+            el("td", { class: "mono", text: item.depRow.commercialTrack || "–" }),
+            el("td", null, delayBadge(delay, item.train.cancelled)),
+          ])
+        );
+      });
+    } catch (e) {
+      meta.textContent = "Reittihaku epäonnistui.";
+      card.hidden = true;
+    }
+  }
+
+  // ---------- 3b. RATAVERKKO, CANVAS-LÄMPÖKARTTA & OD-VIRRAT ----------
+  function buildHeatPalette() {
+    const pal = new Uint8ClampedArray(256 * 4);
+    const stops = [
+      { pos: 0.0, r: 14, g: 165, b: 233, a: 0 },
+      { pos: 0.25, r: 14, g: 165, b: 233, a: 140 },
+      { pos: 0.5, r: 34, g: 197, b: 94, a: 190 },
+      { pos: 0.75, r: 245, g: 158, b: 11, a: 225 },
+      { pos: 1.0, r: 190, g: 18, b: 60, a: 248 },
+    ];
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let s0 = stops[0];
+      let s1 = stops[stops.length - 1];
+      for (let k = 0; k < stops.length - 1; k++) {
+        if (t >= stops[k].pos && t <= stops[k + 1].pos) {
+          s0 = stops[k];
+          s1 = stops[k + 1];
+          break;
+        }
+      }
+      const f = (t - s0.pos) / Math.max(1e-6, s1.pos - s0.pos);
+      pal[i * 4] = Math.round(s0.r + (s1.r - s0.r) * f);
+      pal[i * 4 + 1] = Math.round(s0.g + (s1.g - s0.g) * f);
+      pal[i * 4 + 2] = Math.round(s0.b + (s1.b - s0.b) * f);
+      pal[i * 4 + 3] = Math.round(s0.a + (s1.a - s0.a) * f);
+    }
+    return pal;
+  }
+
+  const HEAT_PALETTE = buildHeatPalette();
+
+  function createHeatCanvasLayer() {
+    if (typeof window.L === "undefined") return null;
+    const L = window.L;
+    const HeatLayer = L.Layer.extend({
+      initialize: function () {
+        this._points = [];
+        this._canvas = null;
+      },
+      setPoints: function (pts) {
+        this._points = Array.isArray(pts) ? pts : [];
+        this._draw();
+      },
+      onAdd: function (map) {
+        this._map = map;
+        const canvas = document.createElement("canvas");
+        canvas.className = "tp-heat-canvas";
+        map.getPanes().overlayPane.appendChild(canvas);
+        this._canvas = canvas;
+        map.on("moveend zoomend resize", this._draw, this);
+        this._draw();
+      },
+      onRemove: function (map) {
+        map.off("moveend zoomend resize", this._draw, this);
+        if (this._canvas && this._canvas.parentNode) {
+          this._canvas.parentNode.removeChild(this._canvas);
+        }
+        this._canvas = null;
+      },
+      _draw: function () {
+        const map = this._map;
+        const canvas = this._canvas;
+        if (!map || !canvas) return;
+        const size = map.getSize();
+        const w = Math.max(1, size.x);
+        const h = Math.max(1, size.y);
+        const topLeft = map.containerPointToLayerPoint([0, 0]);
+        L.DomUtil.setPosition(canvas, topLeft);
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return;
+        ctx.clearRect(0, 0, w, h);
+        if (!this._points.length) return;
+
+        let maxW = 0;
+        for (let i = 0; i < this._points.length; i++) {
+          if (this._points[i][2] > maxW) maxW = this._points[i][2];
+        }
+        if (maxW <= 0) return;
+
+        const zoom = map.getZoom();
+        const radius = Math.max(14, Math.min(44, Math.round(14 + (zoom - 5) * 4.5)));
+        const logMax = Math.log1p(maxW);
+
+        for (let i = 0; i < this._points.length; i++) {
+          const [lat, lon, val] = this._points[i];
+          if (val <= 0) continue;
+          const pt = map.latLngToContainerPoint([lat, lon]);
+          if (pt.x < -radius || pt.y < -radius || pt.x > w + radius || pt.y > h + radius) continue;
+          const alpha = Math.max(0.08, Math.min(0.95, Math.log1p(val) / logMax));
+          const grad = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, radius);
+          grad.addColorStop(0, `rgba(0,0,0,${alpha})`);
+          grad.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = grad;
+          ctx.fillRect(pt.x - radius, pt.y - radius, radius * 2, radius * 2);
+        }
+
+        const img = ctx.getImageData(0, 0, w, h);
+        const d = img.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const a = d[i + 3];
+          if (a === 0) continue;
+          const p = a * 4;
+          d[i] = HEAT_PALETTE[p];
+          d[i + 1] = HEAT_PALETTE[p + 1];
+          d[i + 2] = HEAT_PALETTE[p + 2];
+          d[i + 3] = HEAT_PALETTE[p + 3];
+        }
+        ctx.putImageData(img, 0, 0);
+      },
+    });
+    return new HeatLayer();
+  }
+
+  function syncNetMapDarkClass() {
+    const container = $("netMapContainer");
+    const darkToggle = $("netDarkTiles");
+    if (!container || !darkToggle) return;
+    const isDark = darkToggle.checked;
+    container.classList.toggle("is-dark", isDark);
+    if (state.netMap && state.netMapLayers) {
+      const { baseLight, baseDark } = state.netMapLayers;
+      if (isDark) {
+        if (state.netMap.hasLayer(baseLight)) state.netMap.removeLayer(baseLight);
+        if (!state.netMap.hasLayer(baseDark)) baseDark.addTo(state.netMap);
+      } else {
+        if (state.netMap.hasLayer(baseDark)) state.netMap.removeLayer(baseDark);
+        if (!state.netMap.hasLayer(baseLight)) baseLight.addTo(state.netMap);
+      }
+      renderNetworkMapLayers();
+    }
+  }
+
+  function initNetMapIfNeeded() {
+    if (state.netMap || typeof window.L === "undefined") return;
+    const L = window.L;
+    const map = L.map("netMapContainer", {
+      center: [63.5, 25.8],
+      zoom: 6,
+      preferCanvas: true,
+    });
+    const baseLight = L.layerGroup([
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
+        attribution: "&copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors",
+        maxNativeZoom: 16,
+        maxZoom: 18,
+        zIndex: 1,
+      }),
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}", {
+        maxNativeZoom: 16,
+        maxZoom: 18,
+        zIndex: 2,
+      }),
+    ]);
+    const baseDark = L.layerGroup([
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
+        attribution: "&copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors",
+        maxNativeZoom: 16,
+        maxZoom: 18,
+        zIndex: 1,
+      }),
+      L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", {
+        maxNativeZoom: 16,
+        maxZoom: 18,
+        zIndex: 2,
+      }),
+    ]);
+    state.netMap = map;
+    state.netMapLayers = { baseLight, baseDark };
+    state.netEdgesLayer = L.layerGroup().addTo(map);
+    state.netHeatLayer = createHeatCanvasLayer();
+    if (state.netHeatLayer) state.netHeatLayer.addTo(map);
+    state.netOdLayer = L.layerGroup().addTo(map);
+    state.netNodesLayer = L.layerGroup().addTo(map);
+    $("netDarkTiles").checked = isSiteDark();
+    syncNetMapDarkClass();
+  }
+
+  async function loadNetworkIfNeeded() {
+    if (state.networkData) {
+      initNetMapIfNeeded();
+      if (state.netMap) state.netMap.invalidateSize();
+      renderNetworkView();
+      return;
+    }
+    if (state.networkLoading) return;
+    state.networkLoading = true;
+    try {
+      const res = await fetch("data/network.json", { cache: "no-cache" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.networkData = data;
+      const yf = $("netYearSel");
+      clear(yf);
+      yf.appendChild(el("option", { value: "", text: "Kaikki" }));
+      (data.years || []).forEach((y) => {
+        yf.appendChild(el("option", { value: String(y), text: String(y) }));
+      });
+      if (state.netYear) yf.value = state.netYear;
+      initNetMapIfNeeded();
+      if (state.netMap) state.netMap.invalidateSize();
+      renderNetworkView();
+    } catch (e) {
+      const empty = $("netEmptyState");
+      empty.textContent = "Verkkodataa (data/network.json) ei ole vielä saatavilla. Aja ensin trainpulse backfill-network ja aggregate.";
+      empty.hidden = false;
+      $("netMapPanel").hidden = true;
+      $("netListsTop").hidden = true;
+      $("netListsBottom").hidden = true;
+    } finally {
+      state.networkLoading = false;
+    }
+  }
+
+  function aggregateNetwork() {
+    const data = state.networkData;
+    const catIdxFilter = state.netCat ? data.categories.indexOf(state.netCat) : -1;
+    const yearFilter = state.netYear ? Number(state.netYear) : null;
+    const edgeAgg = new Map();
+    const stAgg = new Map();
+    const odAgg = new Map();
+
+    Object.entries(data.byYearCat || {}).forEach(([key, entry]) => {
+      const [yrStr, catStr] = key.split("|");
+      if (yearFilter !== null && Number(yrStr) !== yearFilter) return;
+      if (catIdxFilter !== -1 && Number(catStr) !== catIdxFilter) return;
+
+      (entry.edges || []).forEach(([eIdx, fwd, rev, ds, dc]) => {
+        const cur = edgeAgg.get(eIdx) || [0, 0, 0, 0];
+        cur[0] += fwd;
+        cur[1] += rev;
+        cur[2] += ds;
+        cur[3] += dc;
+        edgeAgg.set(eIdx, cur);
+      });
+      (entry.stations || []).forEach(([sIdx, orig, dest, passCnt, stopCnt, gSum, gCnt, cancOrig]) => {
+        const cur = stAgg.get(sIdx) || [0, 0, 0, 0, 0, 0, 0];
+        cur[0] += orig;
+        cur[1] += dest;
+        cur[2] += passCnt;
+        cur[3] += stopCnt;
+        cur[4] += gSum;
+        cur[5] += gCnt;
+        cur[6] += cancOrig;
+        stAgg.set(sIdx, cur);
+      });
+      (entry.od || []).forEach(([oIdx, dIdx, op, canc, ot5, ot3, ds]) => {
+        const keyOd = `${oIdx}|${dIdx}`;
+        const cur = odAgg.get(keyOd) || [oIdx, dIdx, 0, 0, 0, 0, 0];
+        cur[2] += op;
+        cur[3] += canc;
+        cur[4] += ot5;
+        cur[5] += ot3;
+        cur[6] += ds;
+        odAgg.set(keyOd, cur);
+      });
+    });
+
+    const days = Math.max(1, (data.coverage && data.coverage.days) || 1);
+    return { edgeAgg, stAgg, odAgg, days };
+  }
+
+  function makeCurveLatLngs(lat1, lon1, lat2, lon2) {
+    const midLat = (lat1 + lat2) / 2;
+    const midLon = (lon1 + lon2) / 2;
+    const dx = lon2 - lon1;
+    const dy = lat2 - lat1;
+    const len = Math.hypot(dx, dy) || 1;
+    const offset = Math.min(0.85, len * 0.16);
+    const cLat = midLat + (dx / len) * offset * 0.6;
+    const cLon = midLon - (dy / len) * offset;
+    const pts = [];
+    const steps = 18;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const omt = 1 - t;
+      pts.push([
+        omt * omt * lat1 + 2 * omt * t * cLat + t * t * lat2,
+        omt * omt * lon1 + 2 * omt * t * cLon + t * t * lon2,
+      ]);
+    }
+    return pts;
+  }
+
+  function selectNetHub(sIdx) {
+    state.netSelectedStationIdx = sIdx;
+    renderNetworkMapLayers();
+    renderNetworkHubCard();
+    if (sIdx !== null && state.networkData && state.netMap) {
+      const st = state.networkData.stations[sIdx];
+      if (st && st[2] != null && st[3] != null) {
+        state.netMap.panTo([st[2], st[3]], { animate: true });
+      }
+    }
+  }
+
+  function renderNetworkMapLayers() {
+    const data = state.networkData;
+    const agg = state.netAggCache;
+    if (!data || !agg || !state.netMap || typeof window.L === "undefined") return;
+    const L = window.L;
+    state.netEdgesLayer.clearLayers();
+    state.netOdLayer.clearLayers();
+    state.netNodesLayer.clearLayers();
+
+    const { edgeAgg, stAgg, odAgg, days } = agg;
+    const stations = data.stations;
+    const edges = data.edges;
+    const isDark = $("netDarkTiles") && $("netDarkTiles").checked;
+
+    // 1. Rataosuudet
+    if (state.netEdgeMode !== "off") {
+      let maxVol = 0;
+      edgeAgg.forEach((v) => {
+        const tot = v[0] + v[1];
+        if (tot > maxVol) maxVol = tot;
+      });
+      const logMax = Math.log1p(Math.max(1, maxVol));
+      edgeAgg.forEach((v, eIdx) => {
+        const pair = edges[eIdx];
+        if (!pair) return;
+        const sA = stations[pair[0]];
+        const sB = stations[pair[1]];
+        if (!sA || !sB || sA[2] == null || sA[3] == null || sB[2] == null || sB[3] == null) return;
+        const total = v[0] + v[1];
+        const avgDelay = v[3] > 0 ? v[2] / v[3] : 0;
+        const ratio = Math.log1p(total) / logMax;
+        const weight = 1.3 + ratio * 6.5;
+
+        let color = isDark ? "#38bdf8" : "#0284c7";
+        if (state.netEdgeMode === "volume") {
+          color = ratio > 0.8 ? "#be123c" : ratio > 0.6 ? "#ea580c" : ratio > 0.4 ? "#d97706" : isDark ? "#38bdf8" : "#0284c7";
+        } else if (state.netEdgeMode === "delay") {
+          color = avgDelay > 12 ? "#be123c" : avgDelay > 7 ? "#ea580c" : avgDelay > 4 ? "#d97706" : isDark ? "#4ade80" : "#15803d";
+        } else if (state.netEdgeMode === "balance") {
+          const share = total > 0 ? v[0] / total : 0.5;
+          color = share > 0.62 ? "#0f766e" : share < 0.38 ? "#c026d3" : isDark ? "#94a3b8" : "#64748b";
+        }
+
+        const line = L.polyline([[sA[2], sA[3]], [sB[2], sB[3]]], {
+          color,
+          weight,
+          opacity: state.netHeatMode !== "off" ? 0.48 : 0.78,
+        });
+        const perDay = (total / days).toLocaleString("fi-FI", { maximumFractionDigits: 1 });
+        const pop = el("div", { class: "tp-popup" }, [
+          el("div", { class: "tp-popup-title", text: `${sA[1]} – ${sB[1]}` }),
+          el("div", { text: `Junia: ${fmtNum(total)} (${perDay}/pv)` }),
+          el("div", { class: "muted", text: `Suunnat: ${fmtNum(v[0])} → / ${fmtNum(v[1])} ←` }),
+          el("div", { class: "muted", text: `Keskiviive: ${avgDelay.toLocaleString("fi-FI", { maximumFractionDigits: 1 })} min` }),
+        ]);
+        line.bindPopup(pop);
+        state.netEdgesLayer.addLayer(line);
+      });
+    }
+
+    // 2. Canvas-lämpökartta
+    if (state.netHeatLayer) {
+      if (state.netHeatMode === "off") {
+        state.netHeatLayer.setPoints([]);
+      } else {
+        const pts = [];
+        stAgg.forEach((v, sIdx) => {
+          const st = stations[sIdx];
+          if (!st || st[2] == null || st[3] == null) return;
+          let weight = 0;
+          if (state.netHeatMode === "total") weight = v[0] + v[1];
+          else if (state.netHeatMode === "origin") weight = v[0];
+          else if (state.netHeatMode === "dest") weight = v[1];
+          else if (state.netHeatMode === "growth") {
+            if (v[5] >= 10) weight = Math.max(0, v[4] / v[5]);
+          }
+          if (weight > 0) pts.push([st[2], st[3], weight]);
+        });
+        state.netHeatLayer.setPoints(pts);
+      }
+    }
+
+    // 3. OD-kaaret
+    if (state.netShowOd) {
+      const selIdx = state.netSelectedStationIdx;
+      const odList = Array.from(odAgg.values());
+      const toDraw = selIdx !== null
+        ? [
+            ...odList.filter((r) => r[0] === selIdx).sort((a, b) => b[2] - a[2]).slice(0, 12).map((r) => ({ r, dir: "out" })),
+            ...odList.filter((r) => r[1] === selIdx).sort((a, b) => b[2] - a[2]).slice(0, 12).map((r) => ({ r, dir: "in" })),
+          ]
+        : odList.sort((a, b) => b[2] - a[2]).slice(0, 15).map((r) => ({ r, dir: "out" }));
+
+      let maxOd = 1;
+      toDraw.forEach(({ r }) => { if (r[2] > maxOd) maxOd = r[2]; });
+
+      toDraw.forEach(({ r, dir }) => {
+        const sO = stations[r[0]];
+        const sD = stations[r[1]];
+        if (!sO || !sD || sO[2] == null || sO[3] == null || sD[2] == null || sD[3] == null || r[0] === r[1]) return;
+        const pts = makeCurveLatLngs(sO[2], sO[3], sD[2], sD[3]);
+        const weight = 1.5 + (r[2] / maxOd) * 4.5;
+        const color = dir === "in" ? "#c026d3" : "#0f766e";
+        const arc = L.polyline(pts, { color, weight, opacity: selIdx !== null ? 0.85 : 0.45 });
+        const avgD = r[2] > 0 ? (r[6] / r[2]).toLocaleString("fi-FI", { maximumFractionDigits: 1 }) : "0";
+        arc.bindPopup(
+          el("div", { class: "tp-popup" }, [
+            el("div", { class: "tp-popup-title", text: `${sO[1]} → ${sD[1]}` }),
+            el("div", { text: `Ajetut junat: ${fmtNum(r[2])}` }),
+            el("div", { class: "muted", text: `Keskiviive: ${avgD} min` }),
+          ])
+        );
+        state.netOdLayer.addLayer(arc);
+      });
+    }
+
+    // 4. Klikattavat solmupisteet (Top 45 + valittu)
+    const rankedStations = Array.from(stAgg.entries())
+      .map(([sIdx, v]) => ({ sIdx, score: v[0] + v[1], v }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+    const keepNodes = new Set(rankedStations.slice(0, 45).map((x) => x.sIdx));
+    if (state.netSelectedStationIdx !== null) keepNodes.add(state.netSelectedStationIdx);
+
+    keepNodes.forEach((sIdx) => {
+      const st = stations[sIdx];
+      const v = stAgg.get(sIdx);
+      if (!st || !v || st[2] == null || st[3] == null) return;
+      const isSel = sIdx === state.netSelectedStationIdx;
+      const radius = isSel ? 9 : Math.max(4, Math.min(8, 3 + Math.log10(Math.max(10, v[0] + v[1]))));
+      const dot = L.circleMarker([st[2], st[3]], {
+        radius,
+        color: isSel ? "#ffffff" : isDark ? "#0a0a0a" : "#ffffff",
+        weight: isSel ? 2.5 : 1.2,
+        fillColor: isSel ? "#be123c" : isDark ? "#e2e8f0" : "#1e293b",
+        fillOpacity: isSel ? 0.95 : 0.72,
+      });
+      dot.on("click", () => selectNetHub(sIdx));
+      dot.bindTooltip(`${st[1]} (${st[0]}): ${fmtNum(v[0])} lähtöä · ${fmtNum(v[1])} saap.`, { direction: "top" });
+      state.netNodesLayer.addLayer(dot);
+    });
+
+    const catText = state.netCat ? CAT_LABELS[state.netCat] || state.netCat : "Kaikki luokat";
+    $("netMapStats").textContent = `${catText} · ${fmtNum(edgeAgg.size)} rataosuutta · ${fmtNum(stAgg.size)} liikennepaikkaa`;
+  }
+
+  function renderNetworkHubCard() {
+    const card = $("netHubCard");
+    const resetBtn = $("netResetHubBtn");
+    const sIdx = state.netSelectedStationIdx;
+    if (sIdx === null || !state.networkData || !state.netAggCache) {
+      card.hidden = true;
+      resetBtn.hidden = true;
+      return;
+    }
+    const st = state.networkData.stations[sIdx];
+    const v = state.netAggCache.stAgg.get(sIdx) || [0, 0, 0, 0, 0, 0, 0];
+    if (!st) {
+      card.hidden = true;
+      resetBtn.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    resetBtn.hidden = false;
+    $("netHubTitle").textContent = `${st[1]} (${st[0]})`;
+    $("netHubSub").textContent = st[4] ? "Matkustaja-asema" : "Tavara- / risteysliikennepaikka";
+
+    const kpis = $("netHubKpis");
+    clear(kpis);
+    kpis.appendChild(renderKpi("Lähtevät junat", fmtNum(v[0]), `Perutut lähdöt: ${fmtNum(v[6])}`));
+    kpis.appendChild(renderKpi("Päättyvät junat", fmtNum(v[1]), "Saapuu määränpäähän"));
+    kpis.appendChild(renderKpi("Läpikulku", fmtNum(v[2]), `Pysähdykset: ${fmtNum(v[3])}`));
+    const avgG = v[5] > 0 ? v[4] / v[5] : 0;
+    const gSign = avgG > 0 ? "+" : "";
+    kpis.appendChild(renderKpi("Viiveen kasvu", `${gSign}${avgG.toLocaleString("fi-FI", { maximumFractionDigits: 2 })} min`, "Keskim. per juna"));
+
+    const odList = Array.from(state.netAggCache.odAgg.values());
+    const fillOdList = (boxId, items, idxField) => {
+      const box = $(boxId);
+      clear(box);
+      if (!items.length) {
+        box.appendChild(el("div", { class: "muted", text: "Ei havaintoja." }));
+        return;
+      }
+      const maxVal = items[0][2] || 1;
+      items.forEach((r) => {
+        const other = state.networkData.stations[r[idxField]];
+        const label = other ? `${other[1]} (${other[0]})` : "–";
+        const fill = el("div", { class: `tp-bar-fill ${idxField === 1 ? "is-ok" : "is-cargo"}` });
+        fill.style.setProperty("width", `${Math.max(4, (r[2] / maxVal) * 100)}%`);
+        box.appendChild(
+          el("div", { class: "tp-bar-row tp-net-clickable", on: { click: () => selectNetHub(r[idxField]) } }, [
+            el("span", { class: "tp-bar-label", text: label }),
+            el("div", { class: "tp-bar-track" }, fill),
+            el("span", { class: "tp-bar-val", text: fmtNum(r[2]) }),
+          ])
+        );
+      });
+    };
+    fillOdList("netHubOutList", odList.filter((r) => r[0] === sIdx).sort((a, b) => b[2] - a[2]).slice(0, 10), 1);
+    fillOdList("netHubInList", odList.filter((r) => r[1] === sIdx).sort((a, b) => b[2] - a[2]).slice(0, 10), 0);
+  }
+
+  function renderNetworkView() {
+    const data = state.networkData;
+    if (!data) return;
+    const cov = data.coverage || {};
+    if (!cov.days) {
+      const empty = $("netEmptyState");
+      empty.textContent = "Verkko-, asema- ja tavaraliikennevirtojen dataa ei ole vielä kerätty. Aja ensin trainpulse backfill-network Pi:llä.";
+      empty.hidden = false;
+      $("netMapPanel").hidden = true;
+      $("netListsTop").hidden = true;
+      $("netListsBottom").hidden = true;
+      $("netCoverageLabel").textContent = "0 päivää";
+      return;
+    }
+    $("netEmptyState").hidden = true;
+    $("netMapPanel").hidden = false;
+    $("netListsTop").hidden = false;
+    $("netListsBottom").hidden = false;
+    $("netCoverageLabel").textContent = `Kattavuus: ${cov.fromDate} – ${cov.toDate} (${fmtNum(cov.days)} pv)`;
+
+    const agg = aggregateNetwork();
+    state.netAggCache = agg;
+    renderNetworkMapLayers();
+    renderNetworkHubCard();
+
+    const stations = data.stations;
+    const stRows = Array.from(agg.stAgg.entries()).map(([sIdx, v]) => ({ sIdx, st: stations[sIdx], v })).filter((x) => x.st);
+
+    const fillRankBars = (boxId, rows, getter, cls) => {
+      const box = $(boxId);
+      clear(box);
+      const sorted = rows.filter((x) => getter(x.v) > 0).sort((a, b) => getter(b.v) - getter(a.v)).slice(0, 15);
+      if (!sorted.length) {
+        box.appendChild(el("div", { class: "muted", text: "Ei dataa." }));
+        return;
+      }
+      const maxVal = getter(sorted[0].v) || 1;
+      sorted.forEach((x) => {
+        const val = getter(x.v);
+        const fill = el("div", { class: `tp-bar-fill ${cls}` });
+        fill.style.setProperty("width", `${Math.max(4, (val / maxVal) * 100)}%`);
+        box.appendChild(
+          el("div", { class: "tp-bar-row tp-net-clickable", on: { click: () => selectNetHub(x.sIdx) } }, [
+            el("span", { class: "tp-bar-label", text: `${x.st[1]} (${x.st[0]})` }),
+            el("div", { class: "tp-bar-track" }, fill),
+            el("span", { class: "tp-bar-val", text: fmtNum(val) }),
+          ])
+        );
+      });
+    };
+
+    fillRankBars("netTopOrigins", stRows, (v) => v[0], "is-ok");
+    fillRankBars("netTopDests", stRows, (v) => v[1], "is-cargo");
+
+    // Top 15 vilkkainta rataosuutta
+    const edgeRows = Array.from(agg.edgeAgg.entries())
+      .map(([eIdx, v]) => ({ pair: data.edges[eIdx], total: v[0] + v[1], fwd: v[0], rev: v[1], avgD: v[3] > 0 ? v[2] / v[3] : 0 }))
+      .filter((x) => x.pair && stations[x.pair[0]] && stations[x.pair[1]])
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 15);
+    const eBox = $("netTopEdges");
+    clear(eBox);
+    eBox.appendChild(
+      el("table", { class: "tp-table" }, [
+        el("thead", null, el("tr", null, [
+          el("th", { text: "Rataosuus" }),
+          el("th", { text: "Junia/pv" }),
+          el("th", { text: "Yhteensä" }),
+          el("th", { text: "Keskiviive" }),
+        ])),
+        el("tbody", null, edgeRows.map((x) =>
+          el("tr", null, [
+            el("td", { text: `${stations[x.pair[0]][1]} – ${stations[x.pair[1]][1]}` }),
+            el("td", { class: "mono", text: (x.total / agg.days).toLocaleString("fi-FI", { maximumFractionDigits: 1 }) }),
+            el("td", { class: "mono", text: fmtNum(x.total) }),
+            el("td", { class: "mono", text: `${x.avgD.toLocaleString("fi-FI", { maximumFractionDigits: 1 })} min` }),
+          ])
+        )),
+      ])
+    );
+
+    // Pullonkaula-asemat (Top 15 viiveen kasvu)
+    const bnRows = stRows
+      .filter((x) => x.v[5] >= 20)
+      .map((x) => ({ sIdx: x.sIdx, st: x.st, avgGrowth: x.v[4] / x.v[5], count: x.v[5] }))
+      .sort((a, b) => b.avgGrowth - a.avgGrowth)
+      .slice(0, 15);
+    const bnBox = $("netBottlenecks");
+    clear(bnBox);
+    if (!bnRows.length) {
+      bnBox.appendChild(el("div", { class: "muted", text: "Liian vähän havaintoja pullonkaula-analyysiin." }));
+    } else {
+      bnBox.appendChild(
+        el("table", { class: "tp-table" }, [
+          el("thead", null, el("tr", null, [
+            el("th", { text: "Liikennepaikka" }),
+            el("th", { text: "Viiveen kasvu" }),
+            el("th", { text: "Havainnot" }),
+          ])),
+          el("tbody", null, bnRows.map((x) =>
+            el("tr", { class: "tp-net-clickable", on: { click: () => selectNetHub(x.sIdx) } }, [
+              el("td", { text: `${x.st[1]} (${x.st[0]})` }),
+              el("td", { class: `mono tp-corridor-delta ${x.avgGrowth > 0.2 ? "is-late" : "is-ok"}`, text: `${x.avgGrowth > 0 ? "+" : ""}${x.avgGrowth.toLocaleString("fi-FI", { maximumFractionDigits: 2 })} min` }),
+              el("td", { class: "mono", text: fmtNum(x.count) }),
+            ])
+          )),
+        ])
+      );
+    }
   }
 
   async function drawGraphicalSchedule() {
@@ -2207,6 +2945,219 @@
         ])
       );
     });
+
+    renderPhase3Stats();
+  }
+
+  function renderPhase3Stats() {
+    const data = state.statsData;
+    if (!data) return;
+    const catIdxFilter = state.statsCat ? data.categories.indexOf(state.statsCat) : -1;
+    const yFrom = state.statsYearFrom ? Number(state.statsYearFrom) : -Infinity;
+    const yTo = state.statsYearTo ? Number(state.statsYearTo) : Infinity;
+    const inYear = (yr) => yr >= yFrom && yr <= yTo;
+
+    // 1. Kirimiskyky
+    const rec = [0, 0, 0, 0, 0, 0, 0];
+    const detMap = new Map();
+    const catCauseMap = new Map();
+    Object.entries(data.byYearCat || {}).forEach(([key, entry]) => {
+      const [yrStr, catStr] = key.split("|");
+      const yr = Number(yrStr);
+      const cIdx = Number(catStr);
+      if (!inYear(yr)) return;
+      if (catIdxFilter !== -1 && cIdx !== catIdxFilter) return;
+      if (Array.isArray(entry.recovery)) {
+        entry.recovery.forEach((val, i) => { rec[i] += val || 0; });
+      }
+      if (Array.isArray(entry.detailedCauses)) {
+        entry.detailedCauses.forEach(([code, cnt]) => {
+          detMap.set(code, (detMap.get(code) || 0) + cnt);
+        });
+      }
+      if (Array.isArray(entry.causes)) {
+        const cm = catCauseMap.get(cIdx) || new Map();
+        entry.causes.forEach(([code, cnt]) => cm.set(code, (cm.get(code) || 0) + cnt));
+        catCauseMap.set(cIdx, cm);
+      }
+    });
+
+    const recCard = $("cardRecovery");
+    const recBox = $("chartRecovery");
+    clear(recBox);
+    if (rec[6] > 0) {
+      recCard.hidden = false;
+      const avgDep = (rec[3] / rec[6]).toLocaleString("fi-FI", { maximumFractionDigits: 1 });
+      const avgPeak = (rec[4] / rec[6]).toLocaleString("fi-FI", { maximumFractionDigits: 1 });
+      const avgFinal = (rec[5] / rec[6]).toLocaleString("fi-FI", { maximumFractionDigits: 1 });
+      $("recoverySub").textContent = `Otos: ${fmtNum(rec[6])} junaa · Lähtö ka. +${avgDep} → Huippu +${avgPeak} → Saapuminen +${avgFinal} min`;
+      const depLate = rec[0];
+      const recPct = depLate > 0 ? (rec[1] / depLate) * 100 : 0;
+      const worPct = (rec[2] / rec[6]) * 100;
+      const rows = [
+        { label: "Kiri myöhässä lähdöstä ajoissa perille", val: `${fmtPct(recPct)} (${fmtNum(rec[1])}/${fmtNum(depLate)})`, pct: recPct, cls: "is-ok" },
+        { label: "Viivästyi lisää matkan aikana (> +2 min)", val: `${fmtPct(worPct)} (${fmtNum(rec[2])})`, pct: worPct, cls: "is-late" },
+      ];
+      rows.forEach((r) => {
+        const fill = el("div", { class: `tp-bar-fill ${r.cls}` });
+        fill.style.setProperty("width", `${Math.max(1, r.pct)}%`);
+        recBox.appendChild(
+          el("div", { class: "tp-bar-row" }, [
+            el("span", { class: "tp-bar-label", text: r.label }),
+            el("div", { class: "tp-bar-track" }, fill),
+            el("span", { class: "tp-bar-val", text: r.val }),
+          ])
+        );
+      });
+    } else {
+      recCard.hidden = true;
+    }
+
+    // 2. Lähijunalinjat (A-Z)
+    const commCard = $("cardCommuterLines");
+    const commBox = $("chartCommuterLines");
+    clear(commBox);
+    const commAgg = new Map();
+    if (data.commuterLines) {
+      Object.entries(data.commuterLines).forEach(([yrStr, list]) => {
+        if (!inYear(Number(yrStr))) return;
+        (list || []).forEach(([line, ta, op, canc, ot5, ot3, ds]) => {
+          const cur = commAgg.get(line) || [0, 0, 0, 0, 0, 0];
+          cur[0] += ta; cur[1] += op; cur[2] += canc; cur[3] += ot5; cur[4] += ot3; cur[5] += ds;
+          commAgg.set(line, cur);
+        });
+      });
+    }
+    if (commAgg.size > 0) {
+      commCard.hidden = false;
+      const lines = Array.from(commAgg.entries())
+        .map(([line, v]) => ({ line, ta: v[0], op: v[1], canc: v[2], ot5: v[3], ot3: v[4], ds: v[5] }))
+        .sort((a, b) => a.line.localeCompare(b.line, "fi"));
+      commBox.appendChild(
+        el("table", { class: "tp-table" }, [
+          el("thead", null, el("tr", null, [
+            el("th", { text: "Linja" }),
+            el("th", { text: "≤ 3 min" }),
+            el("th", { text: "≤ 5 min" }),
+            el("th", { text: "Keskiviive" }),
+            el("th", { text: "Perutut" }),
+            el("th", { text: "Junia" }),
+          ])),
+          el("tbody", null, lines.map((r) =>
+            el("tr", null, [
+              el("td", { class: "mono", text: r.line }),
+              el("td", { class: "mono", text: fmtPct(r.op ? (r.ot3 / r.op) * 100 : 100) }),
+              el("td", { class: "mono", text: fmtPct(r.op ? (r.ot5 / r.op) * 100 : 100) }),
+              el("td", { class: "mono", text: `${r.op ? (r.ds / r.op).toLocaleString("fi-FI", { maximumFractionDigits: 1 }) : 0} min` }),
+              el("td", { class: "mono", text: fmtPct(r.ta ? (r.canc / r.ta) * 100 : 0) }),
+              el("td", { class: "mono", text: fmtNum(r.op) }),
+            ])
+          )),
+        ])
+      );
+    } else {
+      commCard.hidden = true;
+    }
+
+    // 3. Pääradat & yhteysvälit
+    const corrCard = $("cardCorridors");
+    const corrBox = $("chartCorridors");
+    clear(corrBox);
+    const corrAgg = new Map();
+    if (data.corridors) {
+      Object.entries(data.corridors).forEach(([key, list]) => {
+        const [yrStr, catStr] = key.split("|");
+        if (!inYear(Number(yrStr))) return;
+        if (catIdxFilter !== -1 && Number(catStr) !== catIdxFilter) return;
+        (list || []).forEach(([orig, dest, ta, op, canc, ot5, fds, dds, recCnt, depLate]) => {
+          const ck = `${orig}|${dest}`;
+          const cur = corrAgg.get(ck) || [orig, dest, 0, 0, 0, 0, 0, 0, 0, 0];
+          cur[2] += ta; cur[3] += op; cur[4] += canc; cur[5] += ot5;
+          cur[6] += fds; cur[7] += dds; cur[8] += recCnt; cur[9] += depLate;
+          corrAgg.set(ck, cur);
+        });
+      });
+    }
+    if (corrAgg.size > 0) {
+      corrCard.hidden = false;
+      const rows = Array.from(corrAgg.values()).sort((a, b) => b[2] - a[2]).slice(0, 20);
+      corrBox.appendChild(
+        el("table", { class: "tp-table" }, [
+          el("thead", null, el("tr", null, [
+            el("th", { text: "Yhteysväli" }),
+            el("th", { text: "Täsmällisyys" }),
+            el("th", { text: "Lähtö → Saap." }),
+            el("th", { text: "Kiri %" }),
+            el("th", { text: "Junia" }),
+          ])),
+          el("tbody", null, rows.map((r) => {
+            const avgDep = r[3] ? (r[7] / r[3]).toLocaleString("fi-FI", { maximumFractionDigits: 1 }) : "0";
+            const avgFin = r[3] ? (r[6] / r[3]).toLocaleString("fi-FI", { maximumFractionDigits: 1 }) : "0";
+            return el("tr", null, [
+              el("td", { class: "mono", text: `${r[0]} → ${r[1]}` }),
+              el("td", { class: "mono", text: fmtPct(r[3] ? (r[5] / r[3]) * 100 : 100) }),
+              el("td", { class: "mono", text: `+${avgDep} → +${avgFin} m` }),
+              el("td", { class: "mono", text: r[9] > 0 ? fmtPct((r[8] / r[9]) * 100) : "–" }),
+              el("td", { class: "mono", text: fmtNum(r[3]) }),
+            ]);
+          })),
+        ])
+      );
+    } else {
+      corrCard.hidden = true;
+    }
+
+    // 4. Tarkimmat myöhästymissyyt
+    const detCard = $("cardDetailedCauses");
+    const detBox = $("chartDetailedCauses");
+    clear(detBox);
+    const detNames = data.detailedCauseNames || {};
+    const detList = Array.from(detMap.entries())
+      .map(([code, cnt]) => ({ label: detNames[code] || state.detailedCauseMap.get(code) || `Alakoodi ${code}`, cnt }))
+      .sort((a, b) => b.cnt - a.cnt)
+      .slice(0, 15);
+    if (detList.length > 0) {
+      detCard.hidden = false;
+      const maxD = detList[0].cnt || 1;
+      detList.forEach((d) => {
+        const fill = el("div", { class: "tp-bar-fill is-late" });
+        fill.style.setProperty("width", `${Math.max(2, (d.cnt / maxD) * 100)}%`);
+        detBox.appendChild(
+          el("div", { class: "tp-bar-row" }, [
+            el("span", { class: "tp-bar-label", text: d.label, title: d.label }),
+            el("div", { class: "tp-bar-track" }, fill),
+            el("span", { class: "tp-bar-val", text: fmtNum(d.cnt) }),
+          ])
+        );
+      });
+    } else {
+      detCard.hidden = true;
+    }
+
+    // 5. Kategoria x Myöhästymissyy
+    const ccCard = $("cardCatCauses");
+    const ccBox = $("chartCatCauses");
+    clear(ccBox);
+    if (catCauseMap.size > 0) {
+      ccCard.hidden = false;
+      Array.from(catCauseMap.entries()).sort((a, b) => a[0] - b[0]).forEach(([cIdx, cm]) => {
+        const catName = CAT_LABELS[data.categories[cIdx]] || data.categories[cIdx];
+        const top3 = Array.from(cm.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([code, cnt]) => `${(data.causeNames && data.causeNames[code]) || state.causeMap.get(code) || code} (${fmtNum(cnt)})`)
+          .join(" · ");
+        if (!top3) return;
+        ccBox.appendChild(
+          el("div", { class: "tp-cat-cause-block" }, [
+            el("div", { class: "tp-cat-cause-title", text: catName }),
+            el("div", { class: "tp-cat-cause-items", text: top3 }),
+          ])
+        );
+      });
+    } else {
+      ccCard.hidden = true;
+    }
   }
 
   // ---------- SYVÄLINKIT ----------
@@ -2233,6 +3184,25 @@
     } else if (tab === "kartta" && params.get("train")) {
       const num = Number(params.get("train"));
       if (num > 0) state.followTrainNum = num;
+    } else if (tab === "verkko") {
+      if (params.get("cat") != null) {
+        state.netCat = params.get("cat");
+        document.querySelectorAll("#netCatChips .chip").forEach((b) =>
+          b.setAttribute("aria-pressed", String(b.dataset.netCat === state.netCat))
+        );
+      }
+      if (params.get("heat")) {
+        state.netHeatMode = params.get("heat");
+        $("netHeatMode").value = state.netHeatMode;
+      }
+      if (params.get("st")) {
+        const code = params.get("st").toUpperCase();
+        loadNetworkIfNeeded().then(() => {
+          if (!state.networkData) return;
+          const idx = state.networkData.stations.findIndex((s) => s[0] === code);
+          if (idx >= 0) selectNetHub(idx);
+        }).catch(() => {});
+      }
     } else if (tab === "tilastot") {
       if (params.get("cat") != null) {
         state.statsCat = params.get("cat");
@@ -2273,6 +3243,8 @@
         refreshMapData();
       }, 30);
       state.timers.map = setInterval(refreshMapData, 10000);
+    } else if (tab === "verkko") {
+      setTimeout(() => loadNetworkIfNeeded(), 30);
     } else if (tab === "junat") {
       loadStations().catch(() => []);
       renderTrainFavs();
@@ -2386,15 +3358,58 @@
       renderStationFavs();
     });
 
+    // Suora reittihaku (A -> B)
+    $("routeSearchBtn").addEventListener("click", searchDirectRoute);
+    $("routeSwapBtn").addEventListener("click", () => {
+      const a = $("routeFrom");
+      const b = $("routeTo");
+      const tmp = a.value;
+      a.value = b.value;
+      b.value = tmp;
+    });
+
+    // Rataverkko & heatmap
+    document.querySelectorAll("#netCatChips .chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.netCat = btn.dataset.netCat;
+        document.querySelectorAll("#netCatChips .chip").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        renderNetworkView();
+      });
+    });
+    $("netYearSel").addEventListener("change", (e) => {
+      state.netYear = e.target.value;
+      renderNetworkView();
+    });
+    $("netHeatMode").addEventListener("change", (e) => {
+      state.netHeatMode = e.target.value;
+      renderNetworkMapLayers();
+    });
+    $("netEdgeMode").addEventListener("change", (e) => {
+      state.netEdgeMode = e.target.value;
+      renderNetworkMapLayers();
+    });
+    $("netShowOd").addEventListener("change", (e) => {
+      state.netShowOd = e.target.checked;
+      renderNetworkMapLayers();
+    });
+    $("netDarkTiles").addEventListener("change", syncNetMapDarkClass);
+    $("netResetHubBtn").addEventListener("click", () => selectNetHub(null));
+    $("netHubClearBtn").addEventListener("click", () => selectNetHub(null));
+
     // Kartta
     $("mapDelayedOnly").addEventListener("change", renderMapMarkers);
     $("mapCatFilter").addEventListener("change", renderMapMarkers);
     $("mapRefreshBtn").addEventListener("click", refreshMapData);
     $("mapDarkTiles").addEventListener("change", syncMapDarkClass);
     const syncMapWithSiteTheme = () => {
-      if (!state.map) return;
-      $("mapDarkTiles").checked = isSiteDark();
-      syncMapDarkClass();
+      if (state.map) {
+        $("mapDarkTiles").checked = isSiteDark();
+        syncMapDarkClass();
+      }
+      if (state.netMap) {
+        $("netDarkTiles").checked = isSiteDark();
+        syncNetMapDarkClass();
+      }
     };
     new MutationObserver(syncMapWithSiteTheme).observe(document.documentElement, {
       attributes: true,

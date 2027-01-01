@@ -948,3 +948,104 @@
     height: 380px;
   }
 }
+
+/* Vaihe 3: Rataverkko, Canvas-lämpökartta, OD-virrat ja A -> B -reittihaku */
+.tp-heat-canvas {
+  pointer-events: none;
+  opacity: 0.78;
+}
+
+.tp-net-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+}
+
+.tp-heat-bar {
+  display: inline-block;
+  width: 84px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1px solid var(--edge);
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.25) 0%, #0ea5e9 25%, #22c55e 45%, #f59e0b 70%, #be123c 100%);
+}
+
+.tp-leg-line {
+  display: inline-block;
+  width: 18px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--brand);
+}
+
+.tp-leg-line.is-ok { background: var(--tp-cargo); }
+.tp-leg-line.is-od-out { background: #0f766e; }
+.tp-leg-line.is-od-in { background: #c026d3; }
+
+.tp-net-hub-grid {
+  margin-top: 16px;
+}
+
+.tp-net-hub-grid h3 {
+  margin: 0 0 10px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tp-net-clickable {
+  cursor: pointer;
+}
+
+.tp-net-clickable:hover {
+  background: var(--soft);
+  border-radius: 6px;
+}
+
+.tp-route-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+
+.tp-route-results {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--edge);
+}
+
+.tp-corridor-delta {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.tp-corridor-delta.is-ok { color: var(--tp-ok); }
+.tp-corridor-delta.is-late { color: var(--tp-severe); }
+
+.tp-cat-cause-block {
+  display: grid;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--edge);
+}
+
+.tp-cat-cause-block:last-child {
+  border-bottom: 0;
+}
+
+.tp-cat-cause-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tp-cat-cause-items {
+  font-size: 0.78125rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
