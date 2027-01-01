@@ -2,6 +2,7 @@
   "use strict";
 
   const API_BASE = "https://rata.digitraffic.fi/api/v1";
+  const DIGITRAFFIC_USER = "B4tmanAI/TrainPulse 1.0";
   const TABS = ["tilanne", "asemat", "kartta", "junat", "kaavio", "tilastot"];
   const TAB_KEY = "tp-tab";
   const FAV_STATIONS_KEY = "tp-fav-stations";
@@ -328,7 +329,10 @@
   }
 
   async function apiGet(path) {
-    const res = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
+    const res = await fetch(`${API_BASE}${path}`, {
+      cache: "no-store",
+      headers: { "Digitraffic-User": DIGITRAFFIC_USER },
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     state.lastLiveAt = new Date();
     updateStatusChip();
@@ -931,7 +935,7 @@
 
     const baseLight = L.layerGroup([
       L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
-        attribution: "&copy; Esri",
+        attribution: "&copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS User Community",
         maxNativeZoom: 16,
         maxZoom: 18,
         zIndex: 1,
@@ -945,7 +949,7 @@
 
     const baseDark = L.layerGroup([
       L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
-        attribution: "&copy; Esri",
+        attribution: "&copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS User Community",
         maxNativeZoom: 16,
         maxZoom: 18,
         zIndex: 1,
@@ -958,7 +962,7 @@
     ]);
 
     const rail = L.tileLayer("https://{s}.tiles.openrailwaymap.org/standard/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenRailwayMap",
+      attribution: "&copy; OpenRailwayMap, &copy; OpenStreetMap contributors",
       maxZoom: 19,
       opacity: 0.55,
       zIndex: 10,
@@ -972,7 +976,7 @@
       transparent: true,
       opacity: 0.7,
       zIndex: 11,
-      attribution: "&copy; Väylävirasto",
+      attribution: "&copy; Väylävirasto (CC BY 4.0)",
     });
     if ($("mapLayerVayla").checked) vayla.addTo(map);
 
