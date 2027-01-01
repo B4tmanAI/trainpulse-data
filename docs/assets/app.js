@@ -1346,9 +1346,6 @@
     const wrap = el("div", { class: `tp-map-marker${isFollowed ? " is-followed" : ""}` });
     const svg = svgEl("svg", { class: "tp-map-svg", viewBox: "0 0 32 32", "aria-hidden": "true" });
 
-    if (isFollowed) {
-      svg.appendChild(svgEl("circle", { class: "tp-map-follow-ring", cx: "16", cy: "16", r: "14.5" }));
-    }
     if (delay > 30) {
       svg.appendChild(svgEl("circle", { class: "tp-map-severe-ring", cx: "16", cy: "16", r: "12.5" }));
     }

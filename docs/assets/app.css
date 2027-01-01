@@ -451,64 +451,6 @@
   font-family: inherit;
 }
 
-.tp-map-container .leaflet-control-zoom {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-s);
-  overflow: hidden;
-  box-shadow: var(--shadow-sm);
-}
-
-.tp-map-container .leaflet-bar a {
-  background: var(--panel);
-  color: var(--ink);
-  border-bottom: 1px solid var(--edge);
-}
-
-.tp-map-container .leaflet-bar a:last-child {
-  border-bottom: 0;
-}
-
-.tp-map-container .leaflet-bar a:hover,
-.tp-map-container .leaflet-bar a:focus-visible {
-  background: var(--soft);
-  color: var(--ink);
-}
-
-.tp-map-container .leaflet-control-attribution {
-  background: color-mix(in srgb, var(--panel) 88%, transparent);
-  color: var(--muted);
-  border-top-left-radius: var(--radius-s);
-  border-top: 1px solid var(--edge);
-  border-left: 1px solid var(--edge);
-  font-size: 0.71875rem;
-  padding: 2px 8px;
-}
-
-.tp-map-container .leaflet-control-attribution a {
-  color: var(--muted);
-}
-
-.tp-map-container .leaflet-popup-content-wrapper {
-  background: var(--panel);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-s);
-  box-shadow: var(--shadow-md);
-}
-
-.tp-map-container .leaflet-popup-tip {
-  background: var(--panel);
-  border: 1px solid var(--line);
-}
-
-.tp-map-container .leaflet-popup-close-button {
-  color: var(--muted);
-}
-
-.tp-map-container .leaflet-popup-close-button:hover {
-  color: var(--ink);
-}
-
 .tp-popup {
   display: grid;
   gap: 4px;
@@ -537,11 +479,12 @@
 .tp-popup-link {
   padding: 4px 8px;
   border-radius: 6px;
-  border: 1px solid var(--brand);
-  background: var(--brand);
-  color: #ffffff;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
   font: inherit;
   font-size: 0.75rem;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -605,16 +548,6 @@
   opacity: 0.95;
 }
 
-.tp-map-marker.is-followed .tp-map-svg {
-  filter: drop-shadow(0 0 6px var(--brand));
-}
-
-.tp-map-follow-ring {
-  fill: none;
-  stroke: var(--tp-ma);
-  stroke-width: 2.2;
-}
-
 .tp-map-delay-tag {
   position: absolute;
   top: -7px;
@@ -627,7 +560,7 @@
   font-weight: 700;
   line-height: 1.25;
   text-align: center;
-  color: #ffffff;
+  color: var(--accent-ink);
   background: var(--tp-warn);
   border: 1px solid var(--tp-marker-stroke);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
@@ -1351,17 +1284,6 @@
   font-family: inherit;
 }
 
-.tp-mini-map .leaflet-control-attribution {
-  background: color-mix(in srgb, var(--panel) 88%, transparent);
-  color: var(--muted);
-  font-size: 0.71875rem;
-  padding: 1px 6px;
-}
-
-.tp-mini-map .leaflet-control-attribution a {
-  color: var(--muted);
-}
-
 .tp-mini-map-foot {
   display: flex;
   flex-wrap: wrap;
@@ -1423,4 +1345,75 @@
     text-align: center;
   }
 }
+}
+
+/* Kerrostamaton Leaflet-ylikirjoituslohko: leaflet.css on kerrostamaton, joten sen
+   sääntöjen ylikirjoittaminen @layer app -kerroksesta ei voittaisi kaskadissa. */
+.tp-map-container .leaflet-control-zoom {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.tp-map-container .leaflet-bar a {
+  background: var(--panel);
+  color: var(--ink);
+  border-bottom: 1px solid var(--edge);
+}
+
+.tp-map-container .leaflet-bar a:last-child {
+  border-bottom: 0;
+}
+
+.tp-map-container .leaflet-bar a:hover,
+.tp-map-container .leaflet-bar a:focus-visible {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.tp-map-container .leaflet-control-attribution {
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  color: var(--muted);
+  border-top-left-radius: var(--radius-s);
+  border-top: 1px solid var(--edge);
+  border-left: 1px solid var(--edge);
+  font-size: 0.71875rem;
+  padding: 2px 8px;
+}
+
+.tp-map-container .leaflet-control-attribution a {
+  color: var(--muted);
+}
+
+.tp-map-container .leaflet-popup-content-wrapper {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  box-shadow: var(--shadow-md);
+}
+
+.tp-map-container .leaflet-popup-tip {
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.tp-map-container .leaflet-popup-close-button {
+  color: var(--muted);
+}
+
+.tp-map-container .leaflet-popup-close-button:hover {
+  color: var(--ink);
+}
+
+.tp-mini-map .leaflet-control-attribution {
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  color: var(--muted);
+  font-size: 0.71875rem;
+  padding: 1px 6px;
+}
+
+.tp-mini-map .leaflet-control-attribution a {
+  color: var(--muted);
 }
