@@ -556,41 +556,162 @@
     return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   }
 
+  const MONTH_LABELS_GEN = [
+    "tammikuun", "helmikuun", "maaliskuun", "huhtikuun", "toukokuun", "kesäkuun",
+    "heinäkuun", "elokuun", "syyskuun", "lokakuun", "marraskuun", "joulukuun",
+  ];
+  const SEASON_LABELS_GEN = ["talven", "kevään", "kesän", "syksyn"];
+  const MONTH_TO_SEASON = [0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 0];
+
+  function computeEasterSunday(year) {
+    // Meeus/Jones/Butcher -algoritmi gregoriaaniselle kalenterille
+    const a = year % 19;
+    const b = Math.floor(year / 100);
+    const c = year % 100;
+    const d = Math.floor(b / 4);
+    const e = b % 4;
+    const f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3);
+    const h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4);
+    const k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31);
+    const day = ((h + l - 7 * m + 114) % 31) + 1;
+    return new Date(year, month - 1, day);
+  }
+
+  function isFinnishHoliday(date) {
+    const y = date.getFullYear();
+    const m = date.getMonth() + 1;
+    const d = date.getDate();
+    const wd = date.getDay(); // 0=su, 5=pe, 6=la
+
+    // Kiinteät pyhäpäivät ja jouluaatto
+    if (
+      (m === 1 && (d === 1 || d === 6)) ||
+      (m === 5 && d === 1) ||
+      (m === 12 && (d === 6 || d === 24 || d === 25 || d === 26))
+    ) {
+      return true;
+    }
+    // Juhannusaatto (pe 19.–25.6.) ja juhannuspäivä (la 20.–26.6.)
+    if (m === 6 && ((wd === 5 && d >= 19 && d <= 25) || (wd === 6 && d >= 20 && d <= 26))) {
+      return true;
+    }
+    // Pyhäinpäivä (la 31.10.–6.11.)
+    if (wd === 6 && ((m === 10 && d === 31) || (m === 11 && d >= 1 && d <= 6))) {
+      return true;
+    }
+    // Pääsiäiseen sidotut pyhät: pitkäperjantai (-2), 1. (0) & 2. (+1) pääsiäispäivä, helatorstai (+39), helluntaipäivä (+49)
+    const easter = computeEasterSunday(y);
+    const curMid = new Date(y, m - 1, d);
+    const diffDays = Math.round((curMid - easter) / 86400000);
+    return diffDays === -2 || diffDays === 0 || diffDays === 1 || diffDays === 39 || diffDays === 49;
+  }
+
   function computeNormBaseline(scope) {
     const data = state.statsData;
     if (!data || !data.byYearCat || !Array.isArray(data.categories)) return null;
     const catIdx = scope ? data.categories.indexOf(scope) : -1;
     const now = new Date();
-    const wd = (now.getDay() + 6) % 7; // Ma=0..Su=6
+    const realWd = (now.getDay() + 6) % 7; // Ma=0..Su=6
+    const month = now.getMonth(); // 0..11
     const hr = now.getHours();
-    let histOp = 0;
-    let histOt = 0;
-    let histDs = 0;
-    const hourly = Array.from({ length: 24 }, () => [0, 0, 0]);
-    Object.entries(data.byYearCat).forEach(([key, entry]) => {
-      const cIdx = Number(key.split("|")[1]);
-      if (catIdx !== -1 && cIdx !== catIdx) return;
-      if (!Array.isArray(entry.weekdayHourly) || !entry.weekdayHourly[wd]) return;
-      entry.weekdayHourly[wd].forEach((slot, h) => {
-        if (!slot || !hourly[h]) return;
-        hourly[h][0] += slot[0] || 0;
-        hourly[h][1] += slot[1] || 0;
-        hourly[h][2] += slot[2] || 0;
+    const isHoliday = isFinnishHoliday(now);
+    const cmpWd = isHoliday ? 6 : realWd; // Arkipyhänä verrataan sunnuntaihin
+    const wdShort = WEEKDAY_LABELS[cmpWd].toLowerCase();
+    const years = Array.isArray(data.years) && data.years.length ? data.years : [];
+    const yearRange = years.length
+      ? (years[0] === years[years.length - 1] ? String(years[0]) : `${years[0]}–${years[years.length - 1]}`)
+      : "";
+
+    const sumMwh = (months) => {
+      const hourly = Array.from({ length: 24 }, () => [0, 0, 0]);
+      if (!Array.isArray(data.monthWeekdayHourly)) return { hourly, op: 0, ot: 0, ds: 0 };
+      const cats = catIdx !== -1 ? [catIdx] : data.categories.map((_, i) => i);
+      cats.forEach((ci) => {
+        const catData = data.monthWeekdayHourly[ci];
+        if (!Array.isArray(catData)) return;
+        months.forEach((mi) => {
+          const wdData = catData[mi] && catData[mi][cmpWd];
+          if (!Array.isArray(wdData)) return;
+          wdData.forEach((slot, h) => {
+            if (!slot || !hourly[h]) return;
+            hourly[h][0] += slot[0] || 0;
+            hourly[h][1] += slot[1] || 0;
+            hourly[h][2] += slot[2] || 0;
+          });
+        });
       });
-      const curSlot = entry.weekdayHourly[wd][hr];
-      if (curSlot) {
-        histOp += curSlot[0] || 0;
-        histOt += curSlot[1] || 0;
-        histDs += curSlot[2] || 0;
+      const cur = hourly[hr] || [0, 0, 0];
+      return { hourly, op: cur[0], ot: cur[1], ds: cur[2] };
+    };
+
+    const sumAllMonths = () => {
+      const hourly = Array.from({ length: 24 }, () => [0, 0, 0]);
+      Object.entries(data.byYearCat).forEach(([key, entry]) => {
+        const cIdx = Number(key.split("|")[1]);
+        if (catIdx !== -1 && cIdx !== catIdx) return;
+        if (!Array.isArray(entry.weekdayHourly) || !entry.weekdayHourly[cmpWd]) return;
+        entry.weekdayHourly[cmpWd].forEach((slot, h) => {
+          if (!slot || !hourly[h]) return;
+          hourly[h][0] += slot[0] || 0;
+          hourly[h][1] += slot[1] || 0;
+          hourly[h][2] += slot[2] || 0;
+        });
+      });
+      const cur = hourly[hr] || [0, 0, 0];
+      return { hourly, op: cur[0], ot: cur[1], ds: cur[2] };
+    };
+
+    // 1. Ensisijainen: kuukausi + viikonpäivä + tunti (n >= 30)
+    const season = MONTH_TO_SEASON[month];
+    const seasonMonths = MONTH_TO_SEASON
+      .map((s, idx) => (s === season ? idx : -1))
+      .filter((idx) => idx !== -1);
+
+    let chosen = null;
+    if (Array.isArray(data.monthWeekdayHourly)) {
+      const mRes = sumMwh([month]);
+      if (mRes.op >= 30) {
+        chosen = { ...mRes, level: "month", label: `${MONTH_LABELS_GEN[month]} ${wdShort}` };
+      } else {
+        // 2. Varaportaikko: vuodenaika (3 kk) + viikonpäivä + tunti (n >= 30)
+        const sRes = sumMwh(seasonMonths);
+        if (sRes.op >= 30) {
+          chosen = { ...sRes, level: "season", label: `${SEASON_LABELS_GEN[season]} ${wdShort}` };
+        }
       }
-    });
-    if (histOp < 20) return { wd, hr, histPct: null, histAvgDelay: null, hourly };
-    return {
-      wd,
+    }
+
+    // 3. Viimeinen varaportaikko: kaikki kuukaudet yhdessä (viikonpäivä + tunti)
+    if (!chosen) {
+      const aRes = sumAllMonths();
+      chosen = { ...aRes, level: "all", label: wdShort };
+    }
+
+    const baseMeta = {
+      wd: cmpWd,
+      realWd,
       hr,
-      histPct: (histOt / histOp) * 100,
-      histAvgDelay: histDs / histOp,
-      hourly,
+      month,
+      isHoliday,
+      level: chosen.level,
+      label: chosen.label,
+      histOp: chosen.op,
+      yearRange,
+      hourly: chosen.hourly,
+    };
+
+    if (chosen.op < 20) {
+      return { ...baseMeta, histPct: null, histAvgDelay: null };
+    }
+    return {
+      ...baseMeta,
+      histPct: (chosen.ot / chosen.op) * 100,
+      histAvgDelay: chosen.ds / chosen.op,
     };
   }
 
@@ -665,14 +786,17 @@
     if (normNote) {
       if (baseline && baseline.histPct !== null && punctualityPct !== null) {
         const sign = diffPct >= 0 ? "+" : "−";
+        const holidayTag = baseline.isHoliday ? ", arkipyhä" : "";
+        const sampleMeta = baseline.yearRange
+          ? `n = ${fmtNum(baseline.histOp)}, ${baseline.yearRange}`
+          : `n = ${fmtNum(baseline.histOp)}`;
         normNote.textContent =
-          `Normaali ${WEEKDAY_LABELS[baseline.wd]} klo ${String(baseline.hr).padStart(2, "0")} (${scopeName}): ${fmtPct(baseline.histPct)} ajoissa · ` +
-          `ero nyt ${sign}${Math.abs(diffPct).toLocaleString("fi-FI", { maximumFractionDigits: 1 })} %-yks.` +
-          ` Matkustajatiedotteet näytetään suoraan junien yhteydessä.`;
+          `Normaali ${baseline.label} klo ${String(baseline.hr).padStart(2, "0")} (${scopeName}${holidayTag}): ${fmtPct(baseline.histPct)} ajoissa · ` +
+          `ero nyt ${sign}${Math.abs(diffPct).toLocaleString("fi-FI", { maximumFractionDigits: 1 })} %-yks. (${sampleMeta})`;
         normNote.hidden = false;
       } else {
-        normNote.textContent = "Matkustajatiedotteet näytetään suoraan junien yhteydessä taulukossa, asemataulussa, kartalla ja junakortissa.";
-        normNote.hidden = false;
+        normNote.textContent = "";
+        normNote.hidden = true;
       }
     }
 
@@ -986,11 +1110,11 @@
     // Teema: history (Vertailu historiaan)
     if (themeMeta) {
       themeMeta.textContent = baseline
-        ? `${WEEKDAY_LABELS[baseline.wd]} · historiallinen tuntiprofiili vs. nyt`
+        ? `${baseline.label}${baseline.isHoliday ? " (arkipyhä)" : ""} · historiallinen tuntiprofiili vs. nyt`
         : "Haetaan historiadataa…";
     }
     const left = makePanel(
-      baseline ? `Tuntiprofiili (${WEEKDAY_LABELS[baseline.wd]}) · ${scopeName}` : "Tuntiprofiili",
+      baseline ? `Tuntiprofiili (${baseline.label}) · ${scopeName}` : "Tuntiprofiili",
       "Täsmällisyys % (00–23)"
     );
     if (baseline && baseline.hourly.some((s) => s[0] > 0)) {
@@ -1019,7 +1143,7 @@
         const cls = isNow ? "tp-svg-bar is-now" : pct < 75 ? "tp-svg-bar is-late" : pct < 85 ? "tp-svg-bar is-warn" : "tp-svg-bar is-ok";
         const rect = svgEl("rect", { class: cls, x, y, width: Math.max(4, bw - 4), height: Math.max(0, bh), rx: 2 });
         rect.addEventListener("mousemove", (ev) => showTooltip(ev, [
-          `${WEEKDAY_LABELS[baseline.wd]} klo ${String(hr).padStart(2, "0")}${isNow ? " (nyt)" : ""}`,
+          `${baseline.label} klo ${String(hr).padStart(2, "0")}${isNow ? " (nyt)" : ""}`,
           op ? `Täsmällisyys: ${fmtPct(pct)}` : "Ei dataa",
           op ? `Junia: ${fmtNum(op)}` : "",
         ].filter(Boolean)));
