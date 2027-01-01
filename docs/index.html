@@ -53,49 +53,47 @@
     <div class="tabpanel" id="tab-tilanne" role="tabpanel" aria-labelledby="tabbtn-tilanne" hidden>
       <section class="summary" aria-label="Liikennetilanne">
         <div class="panel picture">
-          <div class="eyebrow">Live-seuranta · Suomen rataverkko</div>
+          <div class="eyebrow" id="liveEyebrow">Suomen rataverkko · Live-tilannekuva</div>
           <h2 id="liveTitle">Haetaan junatietoja…</h2>
           <p id="liveText" class="muted">Yhdistetään Digitrafficin reaaliaikaiseen rajapintaan. Tiedot päivittyvät automaattisesti 15 sekunnin välein.</p>
-          <div class="tp-actions">
+          <div class="scope-bar">
+            <div class="chips" id="liveScopeChips" role="group" aria-label="Liikenneluokka">
+              <button class="chip" data-live-scope="" aria-pressed="true" type="button">Kaikki junat</button>
+              <button class="chip" data-live-scope="Long-distance" aria-pressed="false" type="button">Kaukoliikenne</button>
+              <button class="chip" data-live-scope="Commuter" aria-pressed="false" type="button">Lähiliikenne</button>
+              <button class="chip" data-live-scope="Cargo" aria-pressed="false" type="button">Tavaraliikenne</button>
+            </div>
             <button class="btn btn-sm" id="liveRefreshBtn" type="button">Päivitä nyt</button>
             <span class="tp-inline-meta" id="liveMeta"></span>
           </div>
-          <div class="tp-norm-compare" id="liveNormCompare" hidden></div>
+          <p class="chart-note" id="liveNormNote" hidden></p>
         </div>
-        <div class="kpis four" id="liveKpis" aria-live="polite"></div>
+        <div class="kpis six" id="liveKpis" aria-live="polite"></div>
       </section>
 
-      <section class="two-eq" id="liveFavSection" hidden>
-        <div class="panel">
-          <header>
-            <h2>Suosikkiasemat</h2>
-            <span class="eyebrow">Paikallinen valinta</span>
-          </header>
-          <div class="chips" id="liveFavStations"></div>
-        </div>
-        <div class="panel">
-          <header>
-            <h2>Suosikkijunat</h2>
-            <span class="eyebrow">Paikallinen valinta</span>
-          </header>
-          <div class="chips" id="liveFavTrains"></div>
+      <section class="panel" aria-label="Tilannekuvan teema">
+        <div class="subbar">
+          <div class="chips" id="liveThemeChips" role="group" aria-label="Kuvaajateema">
+            <button class="chip" data-live-theme="delays" aria-pressed="true" type="button">Viiveet nyt</button>
+            <button class="chip" data-live-theme="traffic" aria-pressed="false" type="button">Liikenne &amp; nopeudet</button>
+            <button class="chip" data-live-theme="history" aria-pressed="false" type="button">Vertailu historiaan</button>
+          </div>
+          <span class="tp-inline-meta" id="liveThemeMeta"></span>
         </div>
       </section>
 
-      <section class="two">
-        <div class="panel">
-          <header>
-            <h2>Suurimmat myöhästymiset juuri nyt</h2>
-            <span class="eyebrow">Top 10</span>
-          </header>
-          <div id="topDelaysList" class="tp-bars-list"></div>
-        </div>
-        <div class="panel">
-          <header>
-            <h2>Matkustajatiedotteet</h2>
-            <span class="eyebrow" id="msgCountLabel">Aktiiviset</span>
-          </header>
-          <div id="messagesList" class="tp-msg-list"></div>
+      <section class="two-eq" id="liveThemeGrid"></section>
+
+      <section class="panel tp-fav-strip" id="liveFavSection" hidden>
+        <div class="tp-fav-groups">
+          <div class="tp-fav-group" id="liveFavStationsGroup" hidden>
+            <span class="eyebrow">Suosikkiasemat</span>
+            <div class="chips" id="liveFavStations"></div>
+          </div>
+          <div class="tp-fav-group" id="liveFavTrainsGroup" hidden>
+            <span class="eyebrow">Suosikkijunat</span>
+            <div class="chips" id="liveFavTrains"></div>
+          </div>
         </div>
       </section>
 
@@ -103,15 +101,14 @@
         <header>
           <div>
             <h2>Matkalla olevat junat</h2>
-            <span class="eyebrow" id="liveTableSub">Valitse juna avataksesi pysähdysaikataulun ja kokoonpanon</span>
+            <span class="eyebrow" id="liveTableSub">Valitse juna avataksesi reaaliaikaisen sijainnin, nopeuden, aikataulun ja kokoonpanon</span>
           </div>
           <div class="controls">
             <input id="liveTableSearch" class="tp-input tp-input-sm" type="search" placeholder="Hae junaa tai asemaa…" aria-label="Hae matkalla olevista junista">
-            <div class="chips" id="liveCatFilter" role="group" aria-label="Junaluokka">
-              <button class="chip" data-live-cat="PASSENGER" aria-pressed="true" type="button">Henkilöjunat</button>
-              <button class="chip" data-live-cat="CARGO" aria-pressed="false" type="button">Tavarajunat</button>
-              <button class="chip" data-live-cat="DELAYED" aria-pressed="false" type="button">Myöhässä (&gt; 5 min)</button>
-              <button class="chip" data-live-cat="CANCELLED" aria-pressed="false" type="button">Perutut</button>
+            <div class="chips" id="liveStatusFilter" role="group" aria-label="Junien tila">
+              <button class="chip" data-live-status="ALL" aria-pressed="true" type="button">Kaikki</button>
+              <button class="chip" data-live-status="DELAYED" aria-pressed="false" type="button">Myöhässä (&gt; 5 min)</button>
+              <button class="chip" data-live-status="CANCELLED" aria-pressed="false" type="button">Perutut</button>
             </div>
           </div>
         </header>
@@ -122,6 +119,7 @@
                 <th><button class="tp-sort" data-sort="train" type="button">Juna</button></th>
                 <th><button class="tp-sort" data-sort="category" type="button">Luokka</button></th>
                 <th><button class="tp-sort" data-sort="origin" type="button">Reitti</button></th>
+                <th>Seuraava</th>
                 <th><button class="tp-sort" data-sort="delay" type="button">Viive</button></th>
                 <th><button class="tp-sort" data-sort="status" type="button">Tila</button></th>
               </tr>
@@ -423,7 +421,7 @@
       </section>
 
       <div id="trainResult" hidden>
-        <section class="panel" id="trainHeaderCard"></section>
+        <article class="panel tp-train-card" id="trainHeaderCard"></article>
         <section class="panel" id="trainDelayChartCard" hidden>
           <header>
             <h2>Viiveen kehitys matkalla</h2>
