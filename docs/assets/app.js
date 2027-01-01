@@ -16,6 +16,23 @@
     "On-track machines": "Ratatyökone",
     "Test drive": "Koeajo",
   };
+  const DEFAULT_CAUSE_NAMES = {
+    335611978: "Etuajassakulku",
+    352389194: "Liikenteenhoito",
+    453052490: "Matkustajapalvelu",
+    402720842: "Rata (ratarakenne)",
+    369166410: "Liikenteenhoitojärjestelmät",
+    419498058: "Ratatyö",
+    268503114: "Junan muodostaminen",
+    469829706: "Muut syyt",
+    285280330: "Kalusto",
+    318834762: "Aikataulu ja liikennöinti",
+    251725898: "Henkilökunta",
+    302057546: "Vetokalusto",
+    385943626: "Sähkörata",
+    436275274: "Onnettomuus",
+    486606922: "Rataliikennekeskusilmoitukset",
+  };
   const WEEKDAY_LABELS = ["Ma", "Ti", "Ke", "To", "Pe", "La", "Su"];
   const MONTH_LABELS = ["Tammi", "Helmi", "Maalis", "Huhti", "Touko", "Kesä", "Heinä", "Elo", "Syys", "Loka", "Marras", "Joulu"];
   const BUCKET_META = [
@@ -23,7 +40,7 @@
     { label: "Pieni viive (6–15 min)", cls: "is-cargo" },
     { label: "Kohtalainen (16–30 min)", cls: "is-warn" },
     { label: "Merkittävä (31–60 min)", cls: "is-late" },
-    { label: "Vakava (> 60 min)", cls: "is-late" },
+    { label: "Vakava (> 60 min)", cls: "is-severe" },
   ];
 
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -33,21 +50,29 @@
     activeTab: "tilanne",
     stations: [],
     stationMap: new Map(),
+    causeMap: new Map(Object.entries(DEFAULT_CAUSE_NAMES)),
+    detailedCauseMap: new Map(),
+    causesLoaded: false,
     liveTrains: [],
     messages: [],
     locations: [],
+    prevLocations: new Map(),
     lastLiveAt: null,
     statsUpdatedAt: null,
     liveCat: "PASSENGER",
+    liveSearch: "",
     liveSort: { key: "delay", dir: "desc" },
     stationCat: "ALL",
     selectedStation: null,
     stationTrains: [],
+    suggestionIdx: -1,
     selectedTrain: null,
     selectedTrainDate: todayIso(),
     map: null,
     mapLayers: null,
     mapMarkersLayer: null,
+    mapMarkers: new Map(),
+    followTrainNum: null,
     statsData: null,
     statsLoading: false,
     statsCat: "",
@@ -55,6 +80,9 @@
     statsYearTo: "",
     statsRes: "monthly",
     statsShowAvgDelay: false,
+    statsShowCancel: false,
+    yoyMetric: "punctuality",
+    lastExportRows: [],
     timers: { live: null, station: null, map: null },
   };
 
@@ -105,6 +133,14 @@
 
   function todayIso() {
     const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function shiftDateIso(dateStr, deltaDays) {
+    const d = new Date(`${dateStr || todayIso()}T12:00:00`);
+    if (Number.isNaN(d.getTime())) return todayIso();
+    d.setDate(d.getDate() + deltaDays);
     const pad = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
@@ -170,6 +206,31 @@
     return best;
   }
 
+  function currentTrainDelay(t) {
+    const rows = t && t.timeTableRows ? t.timeTableRows : [];
+    if (!rows.length) return 0;
+    let lastActual = null;
+    let firstEstimate = null;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (typeof r.differenceInMinutes !== "number") continue;
+      if (r.actualTime) lastActual = r.differenceInMinutes;
+      else if (firstEstimate === null && r.liveEstimateTime) firstEstimate = r.differenceInMinutes;
+    }
+    if (lastActual !== null) return Math.max(0, lastActual);
+    if (firstEstimate !== null) return Math.max(0, firstEstimate);
+    return maxTrainDelay(t);
+  }
+
+  function nextStationRow(t) {
+    const rows = t && t.timeTableRows ? t.timeTableRows : [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r.actualTime && !r.cancelled && r.stationShortCode) return r;
+    }
+    return null;
+  }
+
   function trainRouteCodes(t) {
     const rows = t.timeTableRows || [];
     if (!rows.length) return { origin: "–", dest: "–" };
@@ -189,12 +250,44 @@
     );
   }
 
+  function isCargoTrain(t) {
+    return Boolean(t && t.trainCategory === "Cargo");
+  }
+
+  function delaySeverityClass(delay, isCargo) {
+    if (delay > 30) return "is-severe";
+    if (delay > 15) return "is-late";
+    if (delay > 5) return "is-warn";
+    return isCargo ? "is-cargo" : "is-ok";
+  }
+
   function delayBadge(delay, cancelled) {
-    if (cancelled) return el("span", { class: "tp-badge is-late", text: "Peruttu" });
+    if (cancelled) return el("span", { class: "tp-badge is-severe", text: "Peruttu" });
+    if (delay > 30) return el("span", { class: "tp-badge is-severe", text: `+${delay} min` });
     if (delay > 15) return el("span", { class: "tp-badge is-late", text: `+${delay} min` });
     if (delay > 5) return el("span", { class: "tp-badge is-warn", text: `+${delay} min` });
     if (delay > 0) return el("span", { class: "tp-badge", text: `+${delay} min` });
     return el("span", { class: "tp-badge is-ok", text: "Aikataulussa" });
+  }
+
+  function formatRowCauses(row) {
+    const causes = row && Array.isArray(row.causes) ? row.causes : [];
+    if (!causes.length) return "";
+    const labels = [];
+    const seen = new Set();
+    for (const c of causes) {
+      if (!c || typeof c !== "object") continue;
+      const detId = c.detailedCategoryCodeId != null ? String(c.detailedCategoryCodeId) : "";
+      const catId = c.categoryCodeId != null ? String(c.categoryCodeId) : "";
+      const det = detId ? state.detailedCauseMap.get(detId) : "";
+      const cat = catId ? state.causeMap.get(catId) : "";
+      const text = det || cat || (c.categoryCode ? String(c.categoryCode) : "");
+      if (text && !seen.has(text)) {
+        seen.add(text);
+        labels.push(text);
+      }
+    }
+    return labels.join(", ");
   }
 
   function updateStatusChip() {
@@ -252,6 +345,61 @@
     return data;
   }
 
+  async function loadCauseMetadata() {
+    if (state.causesLoaded) return;
+    state.causesLoaded = true;
+    try {
+      const [cats, details] = await Promise.all([
+        apiGet("/metadata/cause-category-codes").catch(() => []),
+        apiGet("/metadata/detailed-cause-category-codes").catch(() => []),
+      ]);
+      if (Array.isArray(cats)) {
+        cats.forEach((c) => {
+          if (c && c.id != null && c.categoryName) {
+            state.causeMap.set(String(c.id), String(c.categoryName));
+          }
+        });
+      }
+      if (Array.isArray(details)) {
+        details.forEach((d) => {
+          if (d && d.id != null && d.detailedCategoryName) {
+            state.detailedCauseMap.set(String(d.id), String(d.detailedCategoryName));
+          }
+        });
+      }
+    } catch (e) {}
+  }
+
+  async function ensureStatsData() {
+    if (state.statsData) return state.statsData;
+    if (state.statsLoading) return null;
+    state.statsLoading = true;
+    try {
+      const res = await fetch("data/stats.json", { cache: "no-cache" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.statsData = data;
+      if (data.generatedAt) {
+        const dt = new Date(data.generatedAt);
+        if (!Number.isNaN(dt.getTime())) {
+          state.statsUpdatedAt = dt;
+          updateStatusChip();
+        }
+      }
+      if (data.causeNames) {
+        Object.entries(data.causeNames).forEach(([k, v]) => {
+          if (!state.causeMap.has(k)) state.causeMap.set(k, v);
+        });
+      }
+      populateYearSelects(data.years || []);
+      return data;
+    } catch (e) {
+      return null;
+    } finally {
+      state.statsLoading = false;
+    }
+  }
+
   function openTrainDetails(trainNumber, dateStr) {
     const d = dateStr || todayIso();
     $("trainNumInput").value = String(trainNumber);
@@ -267,6 +415,16 @@
     tabsApi.goTab("asemat");
   }
 
+  function openTrainOnMap(trainNumber) {
+    state.followTrainNum = Number(trainNumber);
+    tabsApi.goTab("kartta");
+    setTimeout(() => {
+      initMapIfNeeded();
+      if (state.map) state.map.invalidateSize();
+      refreshMapData();
+    }, 50);
+  }
+
   // ---------- 1. TILANNEKUVA ----------
   async function refreshLiveDashboard() {
     try {
@@ -277,6 +435,11 @@
       ]);
       state.liveTrains = Array.isArray(trains) ? trains : [];
       state.messages = Array.isArray(messages) ? messages : [];
+      if (!state.statsData) {
+        ensureStatsData().then(() => {
+          if (state.activeTab === "tilanne") renderLiveNormCompare();
+        });
+      }
       renderLiveDashboard();
       if (state.activeTab === "junat") renderAdvancedSearch();
     } catch (e) {
@@ -293,20 +456,56 @@
     ]);
   }
 
+  function renderLiveNormCompare() {
+    const box = $("liveNormCompare");
+    if (!box) return;
+    const data = state.statsData;
+    const all = state.liveTrains.filter((t) => !t.cancelled);
+    if (!data || !data.byYearCat || !all.length) {
+      box.hidden = true;
+      return;
+    }
+    const now = new Date();
+    const wd = (now.getDay() + 6) % 7; // Ma=0..Su=6
+    const hr = now.getHours();
+    let histOp = 0;
+    let histOt = 0;
+    Object.values(data.byYearCat).forEach((entry) => {
+      if (entry.weekdayHourly && entry.weekdayHourly[wd] && entry.weekdayHourly[wd][hr]) {
+        const slot = entry.weekdayHourly[wd][hr];
+        histOp += slot[0] || 0;
+        histOt += slot[1] || 0;
+      }
+    });
+    if (histOp < 50) {
+      box.hidden = true;
+      return;
+    }
+    const histPct = (histOt / histOp) * 100;
+    const liveOnTime = all.filter((t) => currentTrainDelay(t) <= 5).length;
+    const livePct = (liveOnTime / all.length) * 100;
+    const diff = livePct - histPct;
+    const sign = diff >= 0 ? "+" : "";
+    box.className = `tp-norm-compare ${diff >= -1 ? "is-good" : "is-bad"}`;
+    clear(box);
+    box.appendChild(el("span", { class: "muted", text: `Normaali ${WEEKDAY_LABELS[wd]} klo ${String(hr).padStart(2, "0")}:` }));
+    box.appendChild(el("strong", { class: "mono", text: fmtPct(histPct) }));
+    box.appendChild(el("span", { text: `· Nyt: ${fmtPct(livePct)} (${sign}${diff.toLocaleString("fi-FI", { maximumFractionDigits: 1 })} %-yks.)` }));
+    box.hidden = false;
+  }
+
   function renderLiveDashboard() {
     const all = state.liveTrains;
-    const passenger = all.filter(isPassengerTrain);
-    const cargo = all.filter((t) => t.trainCategory === "Cargo");
-    const delayed = all.filter((t) => maxTrainDelay(t) > 5);
-    const avgDelay =
-      all.length > 0
-        ? all.reduce((s, t) => s + maxTrainDelay(t), 0) / all.length
-        : 0;
+    const active = all.filter((t) => !t.cancelled);
+    const passenger = active.filter(isPassengerTrain);
+    const cargo = active.filter(isCargoTrain);
+    const delayed = active.filter((t) => currentTrainDelay(t) > 5);
+    const avgDelay = active.length > 0 ? active.reduce((s, t) => s + currentTrainDelay(t), 0) / active.length : 0;
 
-    $("liveTitle").textContent = `${fmtNum(all.length)} junaa liikkeessä`;
+    $("liveTitle").textContent = `${fmtNum(active.length)} junaa liikkeessä`;
     $("liveText").textContent =
       delayed.length > 0
-        ? `${fmtNum(delayed.length)} junaa on yli 5 minuuttia myöhässä (${fmtPct((delayed.length / Math.max(1, all.length)) * 100)} matkalla olevista).`
+        ? `${fmtNum(delayed.length)} junaa on juuri nyt yli 5 minuuttia myöhässä (${fmtPct((delayed.length / Math.max(1, active.length)) * 100)} ajettavista).`
         : "Kaikki matkalla olevat junat kulkevat aikataulussa.";
     $("liveMeta").textContent = state.lastLiveAt ? `Haettu klo ${fmtTime(state.lastLiveAt.toISOString())}` : "";
 
@@ -314,8 +513,10 @@
     clear(kpis);
     kpis.appendChild(renderKpi("Henkilöjunia", fmtNum(passenger.length), "Kauko- ja lähiliikenne"));
     kpis.appendChild(renderKpi("Tavarajunia", fmtNum(cargo.length), "Aktiiviset kuljetukset"));
-    kpis.appendChild(renderKpi("Myöhässä (> 5 min)", fmtNum(delayed.length), fmtPct((delayed.length / Math.max(1, all.length)) * 100)));
-    kpis.appendChild(renderKpi("Keskiviive", `${avgDelay.toLocaleString("fi-FI", { maximumFractionDigits: 1 })} min`, "Maksimiviive per juna"));
+    kpis.appendChild(renderKpi("Myöhässä (> 5 min)", fmtNum(delayed.length), fmtPct((delayed.length / Math.max(1, active.length)) * 100)));
+    kpis.appendChild(renderKpi("Keskiviive nyt", `${avgDelay.toLocaleString("fi-FI", { maximumFractionDigits: 1 })} min`, "Nykyhetken viive per juna"));
+
+    renderLiveNormCompare();
 
     // Suosikit
     const favSt = readStorageList(FAV_STATIONS_KEY);
@@ -326,24 +527,20 @@
       const stWrap = $("liveFavStations");
       clear(stWrap);
       favSt.forEach((code) => {
-        stWrap.appendChild(
-          el("button", { class: "chip", type: "button", text: stationLabel(code), on: { click: () => openStationBoard(code) } })
-        );
+        stWrap.appendChild(el("button", { class: "chip", type: "button", text: stationLabel(code), on: { click: () => openStationBoard(code) } }));
       });
       const trWrap = $("liveFavTrains");
       clear(trWrap);
       favTr.forEach((num) => {
-        trWrap.appendChild(
-          el("button", { class: "chip", type: "button", text: `Juna ${num}`, on: { click: () => openTrainDetails(num, todayIso()) } })
-        );
+        trWrap.appendChild(el("button", { class: "chip", type: "button", text: `Juna ${num}`, on: { click: () => openTrainDetails(num, todayIso()) } }));
       });
     } else {
       favSec.hidden = true;
     }
 
-    // Top 10 myöhästymiset
-    const top = all
-      .map((t) => ({ train: t, delay: maxTrainDelay(t) }))
+    // Top 10 myöhästymiset juuri nyt (nykyhetken viive)
+    const top = active
+      .map((t) => ({ train: t, delay: currentTrainDelay(t), maxD: maxTrainDelay(t) }))
       .filter((x) => x.delay > 0)
       .sort((a, b) => b.delay - a.delay)
       .slice(0, 10);
@@ -352,10 +549,12 @@
     if (!top.length) {
       topEl.appendChild(el("div", { class: "muted", text: "Ei merkittäviä viiveitä juuri nyt." }));
     } else {
-      const maxD = top[0].delay || 1;
+      const maxVal = top[0].delay || 1;
       top.forEach((x) => {
-        const fill = el("div", { class: `tp-bar-fill ${x.delay > 15 ? "is-late" : x.delay > 5 ? "is-warn" : "is-ok"}` });
-        fill.style.setProperty("width", `${Math.max(4, (x.delay / maxD) * 100)}%`);
+        const cls = x.delay > 30 ? "is-severe" : x.delay > 15 ? "is-late" : x.delay > 5 ? "is-warn" : "is-ok";
+        const fill = el("div", { class: `tp-bar-fill ${cls}` });
+        fill.style.setProperty("width", `${Math.max(4, (x.delay / maxVal) * 100)}%`);
+        const valText = x.maxD > x.delay ? `+${x.delay} min (huippu +${x.maxD})` : `+${x.delay} min`;
         topEl.appendChild(
           el("div", { class: "tp-bar-row" }, [
             el("button", {
@@ -365,13 +564,13 @@
               on: { click: () => openTrainDetails(x.train.trainNumber, x.train.departureDate) },
             }),
             el("div", { class: "tp-bar-track" }, fill),
-            el("span", { class: "tp-bar-val", text: `+${x.delay} min` }),
+            el("span", { class: "tp-bar-val", text: valText }),
           ])
         );
       });
     }
 
-    // Matkustajatiedotteet
+    // Matkustajatiedotteet (asemien nimillä)
     const msgWrap = $("messagesList");
     clear(msgWrap);
     $("msgCountLabel").textContent = `${state.messages.length} aktiivista`;
@@ -383,7 +582,9 @@
         if (!text) return;
         const meta = [];
         if (m.trainNumber) meta.push(`Juna ${m.trainNumber}`);
-        if (Array.isArray(m.stations) && m.stations.length) meta.push(m.stations.slice(0, 4).join(", "));
+        if (Array.isArray(m.stations) && m.stations.length) {
+          meta.push(m.stations.slice(0, 4).map(stationName).join(", "));
+        }
         msgWrap.appendChild(
           el("div", { class: "tp-msg-item" }, [
             meta.length ? el("div", { class: "tp-msg-meta", text: meta.join(" · ") }) : null,
@@ -398,14 +599,33 @@
 
   function renderLiveTable() {
     let rows = state.liveTrains.slice();
-    if (state.liveCat === "PASSENGER") rows = rows.filter(isPassengerTrain);
-    else if (state.liveCat === "CARGO") rows = rows.filter((t) => t.trainCategory === "Cargo");
-    else if (state.liveCat === "DELAYED") rows = rows.filter((t) => maxTrainDelay(t) > 5);
+    if (state.liveCat === "PASSENGER") rows = rows.filter((t) => !t.cancelled && isPassengerTrain(t));
+    else if (state.liveCat === "CARGO") rows = rows.filter((t) => !t.cancelled && isCargoTrain(t));
+    else if (state.liveCat === "DELAYED") rows = rows.filter((t) => !t.cancelled && currentTrainDelay(t) > 5);
+    else if (state.liveCat === "CANCELLED") rows = rows.filter((t) => t.cancelled);
+
+    const q = state.liveSearch.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter((t) => {
+        const r = trainRouteCodes(t);
+        const hay = [
+          trainTitle(t),
+          String(t.trainNumber),
+          stationName(r.origin),
+          stationName(r.dest),
+          r.origin,
+          r.dest,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
 
     const { key, dir } = state.liveSort;
     const mul = dir === "asc" ? 1 : -1;
     rows.sort((a, b) => {
-      if (key === "delay") return (maxTrainDelay(a) - maxTrainDelay(b)) * mul;
+      if (key === "delay") return (currentTrainDelay(a) - currentTrainDelay(b)) * mul;
       if (key === "train") return (a.trainNumber - b.trainNumber) * mul;
       if (key === "category") return String(a.trainCategory).localeCompare(String(b.trainCategory), "fi") * mul;
       if (key === "origin") return trainRouteCodes(a).origin.localeCompare(trainRouteCodes(b).origin, "fi") * mul;
@@ -417,13 +637,15 @@
     clear(body);
     rows.slice(0, 120).forEach((t) => {
       const r = trainRouteCodes(t);
-      const d = maxTrainDelay(t);
+      const d = currentTrainDelay(t);
+      const maxD = maxTrainDelay(t);
+      const delayText = t.cancelled ? "–" : maxD > d ? `+${d} min (max +${maxD})` : d > 0 ? `+${d} min` : "0 min";
       body.appendChild(
         el("tr", { class: t.cancelled ? "is-cancelled" : "" }, [
           el("td", null, el("button", { class: "tp-train-link", type: "button", text: trainTitle(t), on: { click: () => openTrainDetails(t.trainNumber, t.departureDate) } })),
           el("td", { text: CAT_LABELS[t.trainCategory] || t.trainCategory }),
           el("td", { text: `${stationName(r.origin)} → ${stationName(r.dest)}` }),
-          el("td", { class: "mono", text: d > 0 ? `+${d} min` : "0 min" }),
+          el("td", { class: "mono", text: delayText }),
           el("td", null, delayBadge(d, t.cancelled)),
         ])
       );
@@ -461,6 +683,7 @@
 
   async function selectStation(st) {
     state.selectedStation = st;
+    state.suggestionIdx = -1;
     $("stationSearchInput").value = st.stationName;
     $("stationSuggestions").hidden = true;
     $("stationEmpty").hidden = true;
@@ -472,6 +695,7 @@
   async function refreshStationTrains() {
     if (!state.selectedStation) return;
     try {
+      await loadCauseMetadata();
       const data = await apiGet(
         `/live-trains/station/${encodeURIComponent(state.selectedStation.stationShortCode)}?arrived_trains=5&arriving_trains=15&departed_trains=5&departing_trains=15&include_nonstopping=false`
       );
@@ -487,19 +711,20 @@
     const code = state.selectedStation.stationShortCode;
     let trains = state.stationTrains;
     if (state.stationCat === "PASSENGER") trains = trains.filter(isPassengerTrain);
-    else if (state.stationCat === "CARGO") trains = trains.filter((t) => t.trainCategory === "Cargo");
+    else if (state.stationCat === "CARGO") trains = trains.filter(isCargoTrain);
 
     const buildRows = (type) => {
       const items = [];
       trains.forEach((t) => {
-        const row = (t.timeTableRows || []).find((r) => r.stationShortCode === code && r.type === type);
-        if (!row) return;
+        const matched = (t.timeTableRows || []).filter((r) => r.stationShortCode === code && r.type === type);
         const route = trainRouteCodes(t);
-        items.push({
-          train: t,
-          row,
-          time: row.liveEstimateTime || row.scheduledTime,
-          endpoint: type === "ARRIVAL" ? route.origin : route.dest,
+        matched.forEach((row) => {
+          items.push({
+            train: t,
+            row,
+            time: row.liveEstimateTime || row.scheduledTime,
+            endpoint: type === "ARRIVAL" ? route.origin : route.dest,
+          });
         });
       });
       items.sort((a, b) => String(a.time).localeCompare(String(b.time)));
@@ -519,14 +744,29 @@
         return;
       }
       list.forEach((item) => {
-        const delay = item.row.differenceInMinutes || 0;
+        const r = item.row;
+        const delay = r.differenceInMinutes || 0;
+        const causeText = formatRowCauses(r);
+        const est = r.liveEstimateTime || r.actualTime;
+        const schedStr = fmtTime(r.scheduledTime);
+        const estStr = est ? fmtTime(est) : "";
+        const timeCell = el("td", { class: "mono" });
+        if (delay > 0 && estStr && estStr !== schedStr) {
+          timeCell.appendChild(el("span", { class: "tp-time-orig", text: schedStr }));
+          timeCell.appendChild(el("span", { class: "tp-time-est", text: estStr }));
+        } else {
+          timeCell.textContent = estStr || schedStr;
+        }
+        const badge = delayBadge(delay, item.train.cancelled || r.cancelled);
+        if (causeText) badge.setAttribute("title", causeText);
+
         body.appendChild(
-          el("tr", { class: item.train.cancelled || item.row.cancelled ? "is-cancelled" : "" }, [
-            el("td", { class: "mono", text: fmtTime(item.time) }),
+          el("tr", { class: item.train.cancelled || r.cancelled ? "is-cancelled" : "" }, [
+            timeCell,
             el("td", null, el("button", { class: "tp-train-link", type: "button", text: trainTitle(item.train), on: { click: () => openTrainDetails(item.train.trainNumber, item.train.departureDate) } })),
             el("td", { text: stationName(item.endpoint) }),
-            el("td", { class: "mono", text: item.row.commercialTrack || "–" }),
-            el("td", null, delayBadge(delay, item.train.cancelled || item.row.cancelled)),
+            el("td", { class: "mono", text: r.commercialTrack || "–" }),
+            el("td", null, badge),
           ])
         );
       });
@@ -536,7 +776,7 @@
     fillBody("depBody", dep);
   }
 
-  // ---------- 3. KARTTA (LEAFLET) ----------
+  // ---------- 3. KARTTA (LEAFLET + SUUNTAAVAT JUNASYMBOLIT) ----------
   function isSiteDark() {
     const t = document.documentElement.dataset.theme;
     return t === "dark" || (!t && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -559,6 +799,125 @@
       }
       renderMapMarkers();
     }
+  }
+
+  function haversineMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function bearingDeg(lat1, lon1, lat2, lon2) {
+    const toRad = (d) => (d * Math.PI) / 180;
+    const toDeg = (r) => (r * 180) / Math.PI;
+    const phi1 = toRad(lat1);
+    const phi2 = toRad(lat2);
+    const dLam = toRad(lon2 - lon1);
+    const y = Math.sin(dLam) * Math.cos(phi2);
+    const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLam);
+    return (toDeg(Math.atan2(y, x)) + 360) % 360;
+  }
+
+  function computeTrainBearing(loc, train, lat, lon) {
+    const prev = state.prevLocations.get(loc.trainNumber);
+    if (prev && haversineMeters(prev.lat, prev.lon, lat, lon) > 20) {
+      return bearingDeg(prev.lat, prev.lon, lat, lon);
+    }
+    const nextRow = nextStationRow(train);
+    if (nextRow) {
+      const st = state.stationMap.get(nextRow.stationShortCode);
+      if (st && typeof st.latitude === "number" && typeof st.longitude === "number") {
+        if (haversineMeters(lat, lon, st.latitude, st.longitude) > 50) {
+          return bearingDeg(lat, lon, st.latitude, st.longitude);
+        }
+      }
+    }
+    if (prev && typeof prev.bearing === "number") return prev.bearing;
+    return null;
+  }
+
+  function createTrainMarkerNode(delay, bearing, isCargo, isFollowed) {
+    const cls = delaySeverityClass(delay, isCargo);
+    const wrap = el("div", { class: `tp-map-marker${isFollowed ? " is-followed" : ""}` });
+    const svg = svgEl("svg", { class: "tp-map-svg", viewBox: "0 0 32 32", "aria-hidden": "true" });
+
+    if (isFollowed) {
+      svg.appendChild(svgEl("circle", { class: "tp-map-follow-ring", cx: "16", cy: "16", r: "14.5" }));
+    }
+    if (delay > 30) {
+      svg.appendChild(svgEl("circle", { class: "tp-map-severe-ring", cx: "16", cy: "16", r: "12.5" }));
+    }
+
+    if (bearing !== null && Number.isFinite(bearing)) {
+      const g = svgEl("g", { transform: `rotate(${Math.round(bearing)} 16 16)` });
+      if (isCargo) {
+        // Tavarajuna: kulmikas runko + suuntakärki
+        g.appendChild(svgEl("path", { class: `tp-map-shape ${cls}`, d: "M16 2 L24 11 L23 25 L9 25 L8 11 Z" }));
+        g.appendChild(svgEl("rect", { class: "tp-map-core", x: "13", y: "14", width: "6", height: "6", rx: "1" }));
+      } else {
+        // Matkustajajuna: pyöreä runko + terävä etukärki
+        g.appendChild(svgEl("path", { class: `tp-map-shape ${cls}`, d: "M16 2 L24 14 A8.5 8.5 0 1 1 8 14 Z" }));
+        g.appendChild(svgEl("circle", { class: "tp-map-core", cx: "16", cy: "17", r: "2.6" }));
+      }
+      svg.appendChild(g);
+    } else if (isCargo) {
+      svg.appendChild(svgEl("rect", { class: `tp-map-shape ${cls}`, x: "9", y: "9", width: "14", height: "14", rx: "2" }));
+      svg.appendChild(svgEl("rect", { class: "tp-map-core", x: "13.5", y: "13.5", width: "5", height: "5", rx: "1" }));
+    } else {
+      svg.appendChild(svgEl("circle", { class: `tp-map-shape ${cls}`, cx: "16", cy: "16", r: "7.5" }));
+      svg.appendChild(svgEl("circle", { class: "tp-map-core", cx: "16", cy: "16", r: "2.5" }));
+    }
+
+    wrap.appendChild(svg);
+
+    if (delay > 5) {
+      const tagCls = delay > 30 ? "is-severe" : delay > 15 ? "is-late" : "is-warn";
+      wrap.appendChild(el("span", { class: `tp-map-delay-tag ${tagCls}`, text: `+${delay}` }));
+    }
+    return wrap;
+  }
+
+  function buildTrainPopupNode(loc, t, delay, maxD, isCargo) {
+    const isFollowed = state.followTrainNum === loc.trainNumber;
+    const nextRow = nextStationRow(t);
+    const route = t ? trainRouteCodes(t) : null;
+    return el("div", { class: "tp-popup" }, [
+      el("div", { class: "tp-popup-title", text: t ? trainTitle(t) : `Juna ${loc.trainNumber}` }),
+      route ? el("div", { text: `${stationName(route.origin)} → ${stationName(route.dest)}` }) : null,
+      nextRow ? el("div", { class: "muted", text: `Seuraava: ${stationName(nextRow.stationShortCode)}` }) : null,
+      el("div", { text: `Nopeus: ${loc.speed != null ? loc.speed : 0} km/h` }),
+      delay > 0
+        ? el("div", {
+            class: delay > 5 ? "tp-popup-late" : "",
+            text: maxD > delay ? `Viive: +${delay} min (huippu +${maxD})` : `Viive: +${delay} min`,
+          })
+        : el("div", { text: "Aikataulussa" }),
+      el("div", { class: "muted", text: isCargo ? "Tavarajuna" : t ? CAT_LABELS[t.trainCategory] || t.trainCategory : "Matkustajajuna" }),
+      el("div", { class: "tp-popup-actions" }, [
+        el("button", {
+          class: "tp-popup-link",
+          type: "button",
+          text: "Avaa junatiedot",
+          on: { click: () => openTrainDetails(loc.trainNumber, loc.departureDate) },
+        }),
+        el("button", {
+          class: "tp-popup-link tp-popup-link-sec",
+          type: "button",
+          text: isFollowed ? "Lopeta seuranta" : "Seuraa",
+          on: {
+            click: () => {
+              state.followTrainNum = isFollowed ? null : loc.trainNumber;
+              renderMapMarkers();
+            },
+          },
+        }),
+      ]),
+    ]);
   }
 
   function initMapIfNeeded() {
@@ -631,6 +990,7 @@
       const [locs, trains] = await Promise.all([
         apiGet("/train-locations/latest"),
         apiGet("/live-trains"),
+        loadStations().catch(() => []),
       ]);
       state.locations = Array.isArray(locs) ? locs : [];
       state.liveTrains = Array.isArray(trains) ? trains : [];
@@ -643,54 +1003,78 @@
   function renderMapMarkers() {
     if (!state.map || !state.mapMarkersLayer || typeof window.L === "undefined") return;
     const L = window.L;
-    state.mapMarkersLayer.clearLayers();
     const trainByNum = new Map(state.liveTrains.map((t) => [t.trainNumber, t]));
     const delayedOnly = $("mapDelayedOnly").checked;
-    const isDark = $("mapDarkTiles") && $("mapDarkTiles").checked;
+    const catFilter = $("mapCatFilter") ? $("mapCatFilter").value : "ALL";
+    const visibleNums = new Set();
     let visible = 0;
     let delayedCount = 0;
-    const items = [];
+    let followedLatLng = null;
 
     state.locations.forEach((loc) => {
       const coords = loc.location && loc.location.coordinates;
       if (!Array.isArray(coords) || coords.length < 2) return;
+      const lon = coords[0];
+      const lat = coords[1];
       const t = trainByNum.get(loc.trainNumber);
-      const delay = t ? maxTrainDelay(t) : 0;
+      const isCargo = isCargoTrain(t);
+      const delay = t ? currentTrainDelay(t) : 0;
+      const maxD = t ? maxTrainDelay(t) : 0;
       const isDelayed = delay > 5;
+
+      const bearing = computeTrainBearing(loc, t, lat, lon);
+      state.prevLocations.set(loc.trainNumber, { lat, lon, bearing });
+
       if (isDelayed) delayedCount++;
       if (delayedOnly && !isDelayed) return;
+      if (catFilter === "PASSENGER" && isCargo) return;
+      if (catFilter === "CARGO" && !isCargo) return;
+
       visible++;
-      items.push({ loc, coords, t, delay, isDelayed });
-    });
+      visibleNums.add(loc.trainNumber);
+      const isFollowed = state.followTrainNum === loc.trainNumber;
+      if (isFollowed) followedLatLng = [lat, lon];
 
-    items.sort((a, b) => Number(a.isDelayed) - Number(b.isDelayed));
-
-    items.forEach(({ loc, coords, t, delay, isDelayed }) => {
-      const marker = L.circleMarker([coords[1], coords[0]], {
-        radius: isDelayed ? 6.5 : 5.5,
-        color: isDark ? "#0a0a0a" : "#ffffff",
-        weight: 1.5,
-        fillColor: isDark ? (isDelayed ? "#fb7185" : "#4ade80") : (isDelayed ? "#be123c" : "#15803d"),
-        fillOpacity: 0.92,
+      const iconNode = createTrainMarkerNode(delay, bearing, isCargo, isFollowed);
+      const icon = L.divIcon({
+        className: "tp-train-icon",
+        html: iconNode,
+        iconSize: [32, 32],
+        iconAnchor: [16, 16],
+        popupAnchor: [0, -14],
       });
+      const zOffset = isFollowed ? 1000 : delay > 30 ? 500 : delay > 15 ? 300 : delay > 5 ? 150 : 0;
+      const popupNode = buildTrainPopupNode(loc, t, delay, maxD, isCargo);
 
-      const popupNode = el("div", { class: "tp-popup" }, [
-        el("div", { class: "tp-popup-title", text: t ? trainTitle(t) : `Juna ${loc.trainNumber}` }),
-        el("div", { text: `Nopeus: ${loc.speed != null ? loc.speed : 0} km/h` }),
-        delay > 0 ? el("div", { class: isDelayed ? "tp-popup-late" : "", text: `Viive: +${delay} min` }) : el("div", { text: "Aikataulussa" }),
-        t ? el("div", { class: "muted", text: CAT_LABELS[t.trainCategory] || t.trainCategory }) : null,
-        el("button", {
-          class: "tp-popup-link",
-          type: "button",
-          text: "Avaa junatiedot",
-          on: { click: () => openTrainDetails(loc.trainNumber, loc.departureDate) },
-        }),
-      ]);
-      marker.bindPopup(popupNode);
-      state.mapMarkersLayer.addLayer(marker);
+      const existing = state.mapMarkers.get(loc.trainNumber);
+      if (existing) {
+        existing.setLatLng([lat, lon]);
+        existing.setIcon(icon);
+        existing.setZIndexOffset(zOffset);
+        const pop = existing.getPopup();
+        if (pop) pop.setContent(popupNode);
+        else existing.bindPopup(popupNode);
+      } else {
+        const marker = L.marker([lat, lon], { icon, zIndexOffset: zOffset });
+        marker.bindPopup(popupNode);
+        state.mapMarkersLayer.addLayer(marker);
+        state.mapMarkers.set(loc.trainNumber, marker);
+      }
     });
 
-    $("mapStats").textContent = `${fmtNum(visible)} junaa kartalla · ${fmtNum(delayedCount)} myöhässä (> 5 min)`;
+    for (const [num, marker] of state.mapMarkers.entries()) {
+      if (!visibleNums.has(num)) {
+        state.mapMarkersLayer.removeLayer(marker);
+        state.mapMarkers.delete(num);
+      }
+    }
+
+    if (followedLatLng) {
+      state.map.panTo(followedLatLng, { animate: true });
+    }
+
+    const followNote = state.followTrainNum ? ` · Seurataan junaa ${state.followTrainNum}` : "";
+    $("mapStats").textContent = `${fmtNum(visible)} junaa kartalla · ${fmtNum(delayedCount)} myöhässä (> 5 min)${followNote}`;
   }
 
   // ---------- 4. JUNATIEDOT & TARKENNETTU HAKU ----------
@@ -719,6 +1103,70 @@
     }
   }
 
+  function renderTrainDelayChart(train) {
+    const card = $("trainDelayChartCard");
+    const box = $("trainDelayChart");
+    const sub = $("trainDelayChartSub");
+    clear(box);
+    const pts = (train.timeTableRows || [])
+      .filter((r) => (r.trainStopping || r.commercialStop) && typeof r.differenceInMinutes === "number")
+      .map((r) => ({
+        code: r.stationShortCode,
+        label: stationName(r.stationShortCode),
+        delay: Math.max(0, r.differenceInMinutes),
+        type: r.type === "ARRIVAL" ? "Saap." : "Lähtö",
+        time: fmtTime(r.actualTime || r.liveEstimateTime || r.scheduledTime),
+      }));
+    if (pts.length < 2) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    const peak = Math.max(...pts.map((p) => p.delay));
+    const last = pts[pts.length - 1].delay;
+    sub.textContent = `Huippu +${peak} min · Viimeisin +${last} min`;
+
+    const w = 900;
+    const h = 210;
+    const padL = 42;
+    const padR = 20;
+    const padT = 18;
+    const padB = 34;
+    const iw = w - padL - padR;
+    const ih = h - padT - padB;
+    const maxY = Math.max(10, Math.ceil(peak / 5) * 5);
+    const xOf = (i) => padL + (i / (pts.length - 1)) * iw;
+    const yOf = (v) => padT + ((maxY - v) / maxY) * ih;
+
+    const svg = svgEl("svg", { class: "tp-svg", viewBox: `0 0 ${w} ${h}` });
+    for (let s = 0; s <= 4; s++) {
+      const val = (maxY * s) / 4;
+      const y = yOf(val);
+      svg.appendChild(svgEl("line", { class: "tp-svg-grid", x1: padL, y1: y, x2: w - padR, y2: y }));
+      svg.appendChild(svgEl("text", { class: "tp-svg-axis", x: padL - 6, y: y + 4, "text-anchor": "end" }, [document.createTextNode(`+${Math.round(val)}m`)]));
+    }
+
+    const linePts = pts.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.delay).toFixed(1)}`);
+    const areaPts = [`${xOf(0).toFixed(1)},${(h - padB).toFixed(1)}`, ...linePts, `${xOf(pts.length - 1).toFixed(1)},${(h - padB).toFixed(1)}`];
+    svg.appendChild(svgEl("polygon", { class: "tp-svg-area", points: areaPts.join(" ") }));
+    svg.appendChild(svgEl("polyline", { class: peak > 15 ? "tp-svg-line is-late" : peak > 5 ? "tp-svg-line is-warn" : "tp-svg-line", points: linePts.join(" ") }));
+
+    const step = Math.max(1, Math.ceil(pts.length / 10));
+    pts.forEach((p, i) => {
+      const x = xOf(i);
+      const y = yOf(p.delay);
+      const dotCls = p.delay > 30 ? "tp-svg-dot is-severe" : p.delay > 15 ? "tp-svg-dot is-late" : p.delay > 5 ? "tp-svg-dot is-warn" : "tp-svg-dot";
+      const dot = svgEl("circle", { class: dotCls, cx: x, cy: y, r: 3.5 });
+      dot.addEventListener("mousemove", (ev) => showTooltip(ev, [`${p.label} (${p.type})`, `Aika: ${p.time}`, `Viive: +${p.delay} min`]));
+      dot.addEventListener("mouseleave", hideTooltip);
+      svg.appendChild(dot);
+      if (i % step === 0 || i === pts.length - 1) {
+        svg.appendChild(svgEl("text", { class: "tp-svg-axis", x, y: h - 10, "text-anchor": "middle" }, [document.createTextNode(p.code)]));
+      }
+    });
+    box.appendChild(svg);
+  }
+
   async function loadTrainDetails(num, dateStr) {
     if (!num || !dateStr) return;
     $("trainResult").hidden = false;
@@ -726,7 +1174,7 @@
     clear(head);
     head.appendChild(el("div", { class: "muted", text: `Haetaan junan ${num} tietoja…` }));
     try {
-      await loadStations().catch(() => []);
+      await Promise.all([loadStations().catch(() => []), loadCauseMetadata().catch(() => {})]);
       const [details, comp] = await Promise.all([
         apiGet(`/trains/${encodeURIComponent(dateStr)}/${encodeURIComponent(num)}`),
         apiGet(`/compositions/${encodeURIComponent(dateStr)}/${encodeURIComponent(num)}`).catch(() => null),
@@ -736,6 +1184,7 @@
         clear(head);
         head.appendChild(el("div", { class: "muted", text: `Junaa ${num} ei löytynyt päivälle ${dateStr}.` }));
         $("trainCompCard").hidden = true;
+        $("trainDelayChartCard").hidden = true;
         clear($("trainRowsBody"));
         return;
       }
@@ -744,7 +1193,7 @@
       renderTrainFavs();
 
       const route = trainRouteCodes(train);
-      const delay = maxTrainDelay(train);
+      const delay = currentTrainDelay(train);
       clear(head);
       head.appendChild(
         el("div", { class: "tp-train-head" }, [
@@ -752,50 +1201,79 @@
             el("div", { class: "eyebrow", text: `${CAT_LABELS[train.trainCategory] || train.trainCategory} · ${train.operatorShortCode || ""} · ${train.departureDate}` }),
             el("h2", { text: `${trainTitle(train)}: ${stationName(route.origin)} → ${stationName(route.dest)}` }),
           ]),
-          delayBadge(delay, train.cancelled),
+          el("div", { class: "tp-train-head-actions" }, [
+            delayBadge(delay, train.cancelled),
+            el("button", { class: "btn btn-sm", type: "button", text: "← Edellinen päivä", on: { click: () => openTrainDetails(train.trainNumber, shiftDateIso(dateStr, -1)) } }),
+            el("button", { class: "btn btn-sm", type: "button", text: "Seuraava päivä →", on: { click: () => openTrainDetails(train.trainNumber, shiftDateIso(dateStr, 1)) } }),
+            dateStr === todayIso()
+              ? el("button", { class: "btn btn-sm", type: "button", text: "Näytä kartalla", on: { click: () => openTrainOnMap(train.trainNumber) } })
+              : null,
+          ]),
         ])
       );
 
-      // Kalusto
+      renderTrainDelayChart(train);
+
+      // Kalusto (kaikki journeySections-osuudet)
       const compCard = $("trainCompCard");
       const compBody = $("trainCompBody");
       clear(compBody);
       const sections = comp && Array.isArray(comp.journeySections) ? comp.journeySections : [];
       if (sections.length) {
-        const sec = sections[0];
         compCard.hidden = false;
-        $("trainCompSub").textContent = `Maksiminopeus ${sec.maximumSpeed || "–"} km/h · Pituus ${sec.totalLength || "–"} m`;
-        (sec.locomotives || []).forEach((loco) => {
-          compBody.appendChild(
-            el("div", { class: "tp-wagon" }, [
-              el("div", { class: "tp-wagon-type", text: `Veturi ${loco.vehicleNumber || ""}`.trim() }),
-              el("div", { class: "tp-wagon-meta", text: `${loco.locomotiveType || "–"} · ${loco.powerType || ""}` }),
-            ])
-          );
-        });
-        (sec.wagons || []).forEach((w) => {
-          const flags = [];
-          if (w.catering) flags.push("Ravintola");
-          if (w.pet) flags.push("Lemmikki");
-          if (w.disabled) flags.push("Esteetön");
-          compBody.appendChild(
-            el("div", { class: "tp-wagon" }, [
-              el("div", { class: "tp-wagon-type", text: `Vaunu ${w.salesNumber || w.location || "–"}` }),
-              el("div", { class: "tp-wagon-meta", text: `${w.wagonType || "–"}${flags.length ? ` · ${flags.join(", ")}` : ""}` }),
-            ])
-          );
+        const first = sections[0];
+        $("trainCompSub").textContent =
+          sections.length > 1
+            ? `${sections.length} kokoonpano-osuutta`
+            : `Maksiminopeus ${first.maximumSpeed || "–"} km/h · Pituus ${first.totalLength || "–"} m`;
+        sections.forEach((sec) => {
+          const secWrap = el("div", { class: "tp-comp-section" });
+          if (sections.length > 1) {
+            const bOrig = sec.beginTimeTableRow && sec.beginTimeTableRow.stationShortCode;
+            const bDest = sec.endTimeTableRow && sec.endTimeTableRow.stationShortCode;
+            secWrap.appendChild(
+              el("div", {
+                class: "tp-comp-section-head",
+                text: `${bOrig && bDest ? `${stationName(bOrig)} → ${stationName(bDest)} · ` : ""}Maks. ${sec.maximumSpeed || "–"} km/h · Pituus ${sec.totalLength || "–"} m`,
+              })
+            );
+          }
+          const grid = el("div", { class: "tp-comp-grid" });
+          (sec.locomotives || []).forEach((loco) => {
+            grid.appendChild(
+              el("div", { class: "tp-wagon" }, [
+                el("div", { class: "tp-wagon-type", text: `Veturi ${loco.vehicleNumber || ""}`.trim() }),
+                el("div", { class: "tp-wagon-meta", text: `${loco.locomotiveType || "–"} · ${loco.powerType || ""}` }),
+              ])
+            );
+          });
+          (sec.wagons || []).forEach((w) => {
+            const flags = [];
+            if (w.catering) flags.push("Ravintola");
+            if (w.pet) flags.push("Lemmikki");
+            if (w.disabled) flags.push("Esteetön");
+            grid.appendChild(
+              el("div", { class: "tp-wagon" }, [
+                el("div", { class: "tp-wagon-type", text: `Vaunu ${w.salesNumber || w.location || "–"}` }),
+                el("div", { class: "tp-wagon-meta", text: `${w.wagonType || "–"}${flags.length ? ` · ${flags.join(", ")}` : ""}` }),
+              ])
+            );
+          });
+          secWrap.appendChild(grid);
+          compBody.appendChild(secWrap);
         });
       } else {
         compCard.hidden = true;
       }
 
-      // Aikataulurivit
+      // Aikataulurivit + viivesyyt
       const rows = (train.timeTableRows || []).filter((r) => r.trainStopping || r.commercialStop);
       $("trainRowsSub").textContent = `${rows.length} pysähdysriviä`;
       const tbody = $("trainRowsBody");
       clear(tbody);
       rows.forEach((r) => {
         const actual = r.actualTime || r.liveEstimateTime || "";
+        const causeText = formatRowCauses(r);
         tbody.appendChild(
           el("tr", { class: r.cancelled ? "is-cancelled" : "" }, [
             el("td", { text: stationLabel(r.stationShortCode) }),
@@ -804,6 +1282,7 @@
             el("td", { class: "mono", text: actual ? fmtTime(actual) : "–" }),
             el("td", { class: "mono", text: r.commercialTrack || "–" }),
             el("td", null, delayBadge(r.differenceInMinutes || 0, r.cancelled)),
+            el("td", { class: "tp-cause-cell", text: causeText || "–", title: causeText || "" }),
           ])
         );
       });
@@ -823,7 +1302,7 @@
       if (cat && t.trainCategory !== cat) return false;
       if (op && !String(t.operatorShortCode || "").toLowerCase().includes(op)) return false;
       if (tt && !String(t.trainType || "").toLowerCase().includes(tt)) return false;
-      if (maxTrainDelay(t) < minD) return false;
+      if (currentTrainDelay(t) < minD) return false;
       return true;
     });
 
@@ -832,7 +1311,7 @@
     clear(body);
     filtered.slice(0, 100).forEach((t) => {
       const r = trainRouteCodes(t);
-      const d = maxTrainDelay(t);
+      const d = currentTrainDelay(t);
       body.appendChild(
         el("tr", null, [
           el("td", null, el("button", { class: "tp-train-link", type: "button", text: trainTitle(t), on: { click: () => openTrainDetails(t.trainNumber, t.departureDate) } })),
@@ -869,6 +1348,9 @@
     const dateStr = $("graphDate").value || todayIso();
     const wantPass = $("graphPassenger").checked;
     const wantCargo = $("graphCargo").checked;
+    const bothDirs = $("graphBothDirs") ? $("graphBothDirs").checked : false;
+    const showSched = $("graphShowSched") ? $("graphShowSched").checked : false;
+    const winMode = $("graphWindow") ? $("graphWindow").value : "all";
     const box = $("graphCanvas");
     clear(box);
     if (!origin || !dest || origin === dest) {
@@ -877,31 +1359,43 @@
     }
 
     $("graphTitle").textContent = `Haetaan päivän ${dateStr} junia…`;
-    $("graphSub").textContent = `${origin} → ${dest}`;
+    $("graphSub").textContent = bothDirs ? `${origin} ⇄ ${dest}` : `${origin} → ${dest}`;
     try {
       const trains = await apiGet(`/trains/${encodeURIComponent(dateStr)}`);
-      const matching = trains.filter((t) => {
-        if (t.cancelled) return false;
-        const isCargo = t.trainCategory === "Cargo";
-        if (isCargo && !wantCargo) return false;
-        if (!isCargo && !isPassengerTrain(t)) return false;
-        if (!isCargo && !wantPass) return false;
+      const fwdTrains = [];
+      const revTrains = [];
+      trains.forEach((t) => {
+        if (t.cancelled) return;
+        const isCargo = isCargoTrain(t);
+        if (isCargo && !wantCargo) return;
+        if (!isCargo && !isPassengerTrain(t)) return;
+        if (!isCargo && !wantPass) return;
         const codes = (t.timeTableRows || []).map((r) => r.stationShortCode);
         const oIdx = codes.indexOf(origin);
         const dIdx = codes.lastIndexOf(dest);
-        return oIdx !== -1 && dIdx !== -1 && oIdx < dIdx;
+        if (oIdx !== -1 && dIdx !== -1 && oIdx < dIdx) {
+          fwdTrains.push(t);
+        } else if (bothDirs) {
+          const roIdx = codes.indexOf(dest);
+          const rdIdx = codes.lastIndexOf(origin);
+          if (roIdx !== -1 && rdIdx !== -1 && roIdx < rdIdx) revTrains.push(t);
+        }
       });
 
+      const matching = [...fwdTrains, ...revTrains];
       if (!matching.length) {
         $("graphTitle").textContent = "Ei junia valitulla osuudella";
         box.appendChild(el("div", { class: "tp-empty", text: "Kokeile toista asema- tai luokkavalintaa." }));
         return;
       }
 
-      const longest = matching.reduce((a, b) => ((a.timeTableRows || []).length >= (b.timeTableRows || []).length ? a : b));
+      const refList = fwdTrains.length ? fwdTrains : revTrains;
+      const refFrom = fwdTrains.length ? origin : dest;
+      const refTo = fwdTrains.length ? dest : origin;
+      const longest = refList.reduce((a, b) => ((a.timeTableRows || []).length >= (b.timeTableRows || []).length ? a : b));
       const codes = longest.timeTableRows.map((r) => r.stationShortCode);
-      const oIdx = codes.indexOf(origin);
-      const dIdx = codes.lastIndexOf(dest);
+      const oIdx = codes.indexOf(refFrom);
+      const dIdx = codes.lastIndexOf(refTo);
       const routeStations = [];
       const seen = new Set();
       for (let i = oIdx; i <= dIdx; i++) {
@@ -910,8 +1404,17 @@
           routeStations.push(codes[i]);
         }
       }
+      if (!fwdTrains.length) routeStations.reverse();
 
       const base = new Date(`${dateStr}T00:00:00`);
+      let minMin = 0;
+      let maxMin = 1440;
+      if (winMode === "now6h" && dateStr === todayIso()) {
+        const nowM = (Date.now() - base.getTime()) / 60000;
+        minMin = Math.max(0, Math.floor((nowM - 180) / 30) * 30);
+        maxMin = Math.min(1440, minMin + 360);
+      }
+
       const padL = 70;
       const padR = 20;
       const padT = 24;
@@ -920,19 +1423,18 @@
       const h = Math.max(300, Math.min(720, routeStations.length * 16 + padT + padB));
       const innerW = w - padL - padR;
       const innerH = h - padT - padB;
-      const xOf = (min) => padL + (min / 1440) * innerW;
+      const xOf = (min) => padL + ((min - minMin) / Math.max(1, maxMin - minMin)) * innerW;
       const yOf = (idx) => padT + (idx / Math.max(1, routeStations.length - 1)) * innerH;
 
       const svg = svgEl("svg", { class: "tp-svg", viewBox: `0 0 ${w} ${h}`, width: w, height: h });
 
-      // Tuntiruudukko
-      for (let hr = 0; hr <= 24; hr += 2) {
-        const x = xOf(hr * 60);
+      const hrStep = maxMin - minMin <= 420 ? 1 : 2;
+      for (let m = Math.ceil(minMin / 60) * 60; m <= maxMin; m += hrStep * 60) {
+        const x = xOf(m);
         svg.appendChild(svgEl("line", { class: "tp-svg-grid", x1: x, y1: padT, x2: x, y2: h - padB }));
-        svg.appendChild(svgEl("text", { class: "tp-svg-axis", x, y: h - 10, "text-anchor": "middle" }, [document.createTextNode(`${String(hr).padStart(2, "0")}:00`)]));
+        svg.appendChild(svgEl("text", { class: "tp-svg-axis", x, y: h - 10, "text-anchor": "middle" }, [document.createTextNode(`${String(Math.floor(m / 60)).padStart(2, "0")}:00`)]));
       }
 
-      // Asemaviivat (harvennettuna jos asemia on paljon)
       const step = Math.max(1, Math.ceil(routeStations.length / 22));
       routeStations.forEach((code, idx) => {
         if (idx % step !== 0 && idx !== routeStations.length - 1) return;
@@ -942,37 +1444,54 @@
       });
 
       const stIdxMap = new Map(routeStations.map((c, i) => [c, i]));
-      matching.forEach((t) => {
+      const drawTrain = (t, isReturn) => {
         const pts = [];
+        const schedPts = [];
         (t.timeTableRows || []).forEach((r) => {
           const sIdx = stIdxMap.get(r.stationShortCode);
           if (sIdx == null) return;
-          const time = r.liveEstimateTime || r.scheduledTime;
+          const time = r.actualTime || r.liveEstimateTime || r.scheduledTime;
           const mins = (new Date(time).getTime() - base.getTime()) / 60000;
-          if (mins < 0 || mins > 1440) return;
-          pts.push(`${xOf(mins).toFixed(1)},${yOf(sIdx).toFixed(1)}`);
+          if (mins >= minMin && mins <= maxMin) pts.push(`${xOf(mins).toFixed(1)},${yOf(sIdx).toFixed(1)}`);
+          if (showSched && r.scheduledTime) {
+            const sMin = (new Date(r.scheduledTime).getTime() - base.getTime()) / 60000;
+            if (sMin >= minMin && sMin <= maxMin) schedPts.push(`${xOf(sMin).toFixed(1)},${yOf(sIdx).toFixed(1)}`);
+          }
         });
+        if (showSched && schedPts.length >= 2) {
+          svg.appendChild(svgEl("polyline", { class: "tp-svg-line is-sched", points: schedPts.join(" ") }));
+        }
         if (pts.length < 2) return;
-        const delay = maxTrainDelay(t);
-        const cls = delay > 5 ? "tp-svg-line is-late" : t.trainCategory === "Cargo" ? "tp-svg-line is-cargo" : "tp-svg-line";
+        const delay = currentTrainDelay(t);
+        const cls =
+          delay > 5
+            ? "tp-svg-line is-late"
+            : isCargoTrain(t)
+              ? "tp-svg-line is-cargo"
+              : isReturn
+                ? "tp-svg-line is-return"
+                : "tp-svg-line";
         const poly = svgEl("polyline", { class: cls, points: pts.join(" ") });
-        poly.addEventListener("mousemove", (ev) => showTooltip(ev, [trainTitle(t), `Viive: +${delay} min`, CAT_LABELS[t.trainCategory] || t.trainCategory]));
+        const dirLabel = isReturn ? `${dest} → ${origin}` : `${origin} → ${dest}`;
+        poly.addEventListener("mousemove", (ev) => showTooltip(ev, [trainTitle(t), dirLabel, `Viive: +${delay} min`, CAT_LABELS[t.trainCategory] || t.trainCategory]));
         poly.addEventListener("mouseleave", hideTooltip);
         poly.addEventListener("click", () => openTrainDetails(t.trainNumber, t.departureDate));
         svg.appendChild(poly);
-      });
+      };
 
-      // Nykyhetken viiva jos sama päivä
+      fwdTrains.forEach((t) => drawTrain(t, false));
+      revTrains.forEach((t) => drawTrain(t, true));
+
       if (dateStr === todayIso()) {
         const nowMin = (Date.now() - base.getTime()) / 60000;
-        if (nowMin >= 0 && nowMin <= 1440) {
+        if (nowMin >= minMin && nowMin <= maxMin) {
           const nx = xOf(nowMin);
           svg.appendChild(svgEl("line", { class: "tp-svg-now", x1: nx, y1: padT, x2: nx, y2: h - padB }));
         }
       }
 
-      $("graphTitle").textContent = `${origin} → ${dest} (${dateStr})`;
-      $("graphSub").textContent = `${matching.length} junaa · ${routeStations.length} liikennepaikkaa`;
+      $("graphTitle").textContent = `${bothDirs ? `${origin} ⇄ ${dest}` : `${origin} → ${dest}`} (${dateStr})`;
+      $("graphSub").textContent = `${matching.length} junaa (${fwdTrains.length} meno, ${revTrains.length} paluu) · ${routeStations.length} liikennepaikkaa`;
       box.appendChild(svg);
     } catch (e) {
       $("graphTitle").textContent = "Kulkukaavion haku epäonnistui";
@@ -981,33 +1500,23 @@
 
   // ---------- 6. TILASTOT (data/stats.json) ----------
   async function loadStatsIfNeeded() {
-    if (state.statsData || state.statsLoading) return;
-    state.statsLoading = true;
-    try {
-      const res = await fetch("data/stats.json", { cache: "no-cache" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      state.statsData = data;
-      if (data.generatedAt) {
-        const dt = new Date(data.generatedAt);
-        if (!Number.isNaN(dt.getTime())) {
-          state.statsUpdatedAt = dt;
-          updateStatusChip();
-        }
-      }
-      populateYearSelects(data.years || []);
+    if (state.statsData) {
       renderStatistics();
-    } catch (e) {
+      return;
+    }
+    const data = await ensureStatsData();
+    if (!data) {
       clear($("statsKpis"));
       $("statsKpis").appendChild(el("div", { class: "kpi" }, [el("span", { text: "Virhe" }), el("b", { text: "Ei dataa" }), el("span", { class: "delta", text: "stats.json ei ole saatavilla" })]));
-    } finally {
-      state.statsLoading = false;
+      return;
     }
+    renderStatistics();
   }
 
   function populateYearSelects(years) {
     const yf = $("statsYearFrom");
     const yt = $("statsYearTo");
+    if (!yf || !yt) return;
     clear(yf);
     clear(yt);
     yf.appendChild(el("option", { value: "", text: "Kaikki" }));
@@ -1016,6 +1525,24 @@
       yf.appendChild(el("option", { value: String(y), text: String(y) }));
       yt.appendChild(el("option", { value: String(y), text: String(y) }));
     });
+    if (state.statsYearFrom) yf.value = state.statsYearFrom;
+    if (state.statsYearTo) yt.value = state.statsYearTo;
+  }
+
+  function percentileFromHist(hist, edges, q) {
+    if (!Array.isArray(hist) || !Array.isArray(edges) || !hist.length) return null;
+    const total = hist.reduce((s, n) => s + (n || 0), 0);
+    if (!total) return null;
+    const target = total * q;
+    let acc = 0;
+    for (let i = 0; i < hist.length; i++) {
+      acc += hist[i] || 0;
+      if (acc >= target) {
+        if (i < edges.length) return edges[i];
+        return `>${edges[edges.length - 1]}`;
+      }
+    }
+    return `>${edges[edges.length - 1]}`;
   }
 
   function aggregateFilteredStats() {
@@ -1023,7 +1550,6 @@
     const catIdxFilter = state.statsCat ? data.categories.indexOf(state.statsCat) : -1;
     const yFrom = state.statsYearFrom ? Number(state.statsYearFrom) : -Infinity;
     const yTo = state.statsYearTo ? Number(state.statsYearTo) : Infinity;
-
     const inYear = (yearNum) => yearNum >= yFrom && yearNum <= yTo;
 
     let totalAll = 0;
@@ -1034,19 +1560,32 @@
     let delaySum = 0;
 
     const periodMap = new Map();
-    const addPeriod = (p, op, ot, ds) => {
+    const addPeriod = (p, op, ot, ds, canc) => {
       let entry = periodMap.get(p);
       if (!entry) {
-        entry = [0, 0, 0];
+        entry = [0, 0, 0, 0];
         periodMap.set(p, entry);
       }
       entry[0] += op;
       entry[1] += ot;
       entry[2] += ds;
+      entry[3] += canc || 0;
+    };
+
+    const yoyMap = new Map(); // year -> Array(12) of [totalAll, operated, cancelled, onTime, delaySum]
+    const getYoy = (yr) => {
+      let arr = yoyMap.get(yr);
+      if (!arr) {
+        arr = Array.from({ length: 12 }, () => [0, 0, 0, 0, 0]);
+        yoyMap.set(yr, arr);
+      }
+      return arr;
     };
 
     (data.monthly || []).forEach((row) => {
-      const yr = Number(String(row[0]).slice(0, 4));
+      const pStr = String(row[0]);
+      const yr = Number(pStr.slice(0, 4));
+      const mo = Number(pStr.slice(5, 7));
       if (!inYear(yr)) return;
       if (catIdxFilter !== -1 && row[1] !== catIdxFilter) return;
       totalAll += row[2];
@@ -1055,8 +1594,16 @@
       onTime += row[5];
       severe += row[6];
       delaySum += row[7];
-      if (state.statsRes === "monthly") addPeriod(row[0], row[3], row[5], row[7]);
-      else if (state.statsRes === "yearly") addPeriod(String(yr), row[3], row[5], row[7]);
+      if (state.statsRes === "monthly") addPeriod(pStr, row[3], row[5], row[7], row[4]);
+      else if (state.statsRes === "yearly") addPeriod(String(yr), row[3], row[5], row[7], row[4]);
+      if (mo >= 1 && mo <= 12) {
+        const slot = getYoy(yr)[mo - 1];
+        slot[0] += row[2];
+        slot[1] += row[3];
+        slot[2] += row[4];
+        slot[3] += row[5];
+        slot[4] += row[7];
+      }
     });
 
     if (state.statsRes === "weekly") {
@@ -1064,30 +1611,40 @@
         const yr = Number(String(row[0]).slice(0, 4));
         if (!inYear(yr)) return;
         if (catIdxFilter !== -1 && row[1] !== catIdxFilter) return;
-        addPeriod(row[0], row[2], row[3], row[4]);
+        addPeriod(row[0], row[2], row[3], row[4], row[5] || 0);
       });
     }
 
     const timeline = Array.from(periodMap.entries())
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([period, v]) => ({
-        label: period,
-        punctuality: v[0] ? Math.round((v[1] / v[0]) * 1000) / 10 : 100,
-        avgDelay: v[0] ? Math.round((v[2] / v[0]) * 10) / 10 : 0,
-        total: v[0],
-      }));
+      .map(([period, v]) => {
+        const op = v[0];
+        const canc = v[3];
+        const tot = op + canc;
+        return {
+          label: period,
+          punctuality: op ? Math.round((v[1] / op) * 1000) / 10 : 100,
+          avgDelay: op ? Math.round((v[2] / op) * 10) / 10 : 0,
+          cancelRate: tot ? Math.round((canc / tot) * 1000) / 10 : 0,
+          cancelled: canc,
+          total: op,
+        };
+      });
 
-    // Liukuva keskiarvo (3 jaksoa)
+    const maWin = state.statsRes === "weekly" ? 4 : state.statsRes === "yearly" ? 2 : 3;
     timeline.forEach((pt, idx) => {
-      const start = Math.max(0, idx - 2);
+      const start = Math.max(0, idx - (maWin - 1));
       const slice = timeline.slice(start, idx + 1);
       pt.trend = Math.round((slice.reduce((s, x) => s + x.punctuality, 0) / slice.length) * 10) / 10;
     });
 
     const hourly = Array.from({ length: 24 }, () => [0, 0, 0]);
+    const weekdayHourly = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => [0, 0, 0]));
     const weekdays = Array.from({ length: 7 }, () => [0, 0, 0]);
     const seasonality = Array.from({ length: 12 }, () => [0, 0, 0]);
     const buckets = [0, 0, 0, 0, 0];
+    const edges = data.delayHistEdges || [];
+    const delayHist = edges.length ? new Array(edges.length + 1).fill(0) : [];
     const opsMap = new Map();
     const causeMap = new Map();
     const typeMap = new Map();
@@ -1104,6 +1661,17 @@
         hourly[i][1] += v[1];
         hourly[i][2] += v[2];
       });
+      if (Array.isArray(entry.weekdayHourly)) {
+        entry.weekdayHourly.forEach((row, wd) => {
+          if (!Array.isArray(row) || !weekdayHourly[wd]) return;
+          row.forEach((v, hr) => {
+            if (!weekdayHourly[wd][hr]) return;
+            weekdayHourly[wd][hr][0] += v[0] || 0;
+            weekdayHourly[wd][hr][1] += v[1] || 0;
+            weekdayHourly[wd][hr][2] += v[2] || 0;
+          });
+        });
+      }
       (entry.weekdays || []).forEach((v, i) => {
         weekdays[i][0] += v[0];
         weekdays[i][1] += v[1];
@@ -1117,6 +1685,11 @@
       (entry.buckets || []).forEach((v, i) => {
         buckets[i] += v;
       });
+      if (Array.isArray(entry.delayHist) && delayHist.length) {
+        entry.delayHist.forEach((v, i) => {
+          if (i < delayHist.length) delayHist[i] += v || 0;
+        });
+      }
       (entry.operators || []).forEach(([op, o, ot, ds]) => {
         const cur = opsMap.get(op) || [0, 0, 0];
         cur[0] += o;
@@ -1138,6 +1711,10 @@
       });
     });
 
+    const p50 = percentileFromHist(delayHist, edges, 0.5);
+    const p90 = percentileFromHist(delayHist, edges, 0.9);
+    const p95 = percentileFromHist(delayHist, edges, 0.95);
+
     const operators = Array.from(opsMap.entries())
       .map(([op, v]) => ({
         op,
@@ -1151,7 +1728,7 @@
     const causes = Array.from(causeMap.entries())
       .map(([code, count]) => ({
         code,
-        label: (data.causeNames && data.causeNames[code]) || `Koodi ${code}`,
+        label: (data.causeNames && data.causeNames[code]) || state.causeMap.get(code) || `Koodi ${code}`,
         count,
       }))
       .sort((a, b) => b.count - a.count)
@@ -1171,6 +1748,18 @@
       .sort((a, b) => b.totalAll - a.totalAll)
       .slice(0, 10);
 
+    const yoyYears = Array.from(yoyMap.keys()).sort((a, b) => b - a).slice(0, 6);
+    const yoySeries = yoyYears.map((yr) => ({
+      year: yr,
+      months: yoyMap.get(yr).map((v) => ({
+        totalAll: v[0],
+        operated: v[1],
+        punctuality: v[1] ? Math.round((v[3] / v[1]) * 1000) / 10 : null,
+        avgDelay: v[1] ? Math.round((v[4] / v[1]) * 10) / 10 : null,
+        cancelRate: v[0] ? Math.round((v[2] / v[0]) * 1000) / 10 : null,
+      })),
+    }));
+
     return {
       summary: {
         totalAll,
@@ -1179,16 +1768,24 @@
         cancellationRate: totalAll ? Math.round((cancelled / totalAll) * 1000) / 10 : 0,
         punctuality: operated ? Math.round((onTime / operated) * 1000) / 10 : 100,
         avgDelay: operated ? Math.round((delaySum / operated) * 10) / 10 : 0,
+        delayHours: Math.round(delaySum / 60),
+        p50,
+        p90,
+        p95,
         severe,
         severeRate: operated ? Math.round((severe / operated) * 1000) / 10 : 0,
       },
       timeline,
+      maWin,
       hourly: hourly.map((v, h) => ({
         label: `${String(h).padStart(2, "0")}`,
         punctuality: v[0] ? Math.round((v[1] / v[0]) * 1000) / 10 : 100,
         avgDelay: v[0] ? Math.round((v[2] / v[0]) * 10) / 10 : 0,
         total: v[0],
       })),
+      weekdayHourly,
+      yoySeries,
+      worstDays: Array.isArray(data.worstDays) ? data.worstDays : [],
       weekdays: weekdays.map((v, i) => ({
         label: WEEKDAY_LABELS[i],
         punctuality: v[0] ? Math.round((v[1] / v[0]) * 1000) / 10 : 100,
@@ -1208,7 +1805,7 @@
     };
   }
 
-  function renderTimelineSvg(container, data, showAvgDelay) {
+  function renderTimelineSvg(container, data, showAvgDelay, showCancel) {
     clear(container);
     if (!data.length) {
       container.appendChild(el("div", { class: "tp-empty", text: "Ei dataa valitulla suodattimella." }));
@@ -1217,7 +1814,7 @@
     const w = 960;
     const h = 250;
     const padL = 46;
-    const padR = showAvgDelay ? 46 : 18;
+    const padR = showAvgDelay || showCancel ? 46 : 18;
     const padT = 18;
     const padB = 34;
     const iw = w - padL - padR;
@@ -1225,10 +1822,12 @@
     const minP = Math.max(0, Math.floor((Math.min(...data.map((d) => d.punctuality)) - 5) / 5) * 5);
     const maxP = 100;
     const maxD = Math.max(5, Math.ceil(Math.max(...data.map((d) => d.avgDelay))));
+    const maxC = Math.max(5, Math.ceil(Math.max(...data.map((d) => d.cancelRate || 0))));
 
     const xOf = (i) => padL + (data.length === 1 ? iw / 2 : (i / (data.length - 1)) * iw);
     const yP = (p) => padT + ((maxP - p) / Math.max(1, maxP - minP)) * ih;
     const yD = (d) => padT + ((maxD - d) / maxD) * ih;
+    const yC = (c) => padT + ((maxC - c) / maxC) * ih;
 
     const svg = svgEl("svg", { class: "tp-svg", viewBox: `0 0 ${w} ${h}` });
     for (let s = 0; s <= 4; s++) {
@@ -1240,6 +1839,9 @@
     if (showAvgDelay) {
       svg.appendChild(svgEl("text", { class: "tp-svg-axis", x: w - padR + 6, y: padT + 4 }, [document.createTextNode(`${maxD}m`)]));
       svg.appendChild(svgEl("text", { class: "tp-svg-axis", x: w - padR + 6, y: h - padB + 4 }, [document.createTextNode("0m")]));
+    } else if (showCancel) {
+      svg.appendChild(svgEl("text", { class: "tp-svg-axis", x: w - padR + 6, y: padT + 4 }, [document.createTextNode(`${maxC}%`)]));
+      svg.appendChild(svgEl("text", { class: "tp-svg-axis", x: w - padR + 6, y: h - padB + 4 }, [document.createTextNode("0%")]));
     }
 
     const linePts = data.map((d, i) => `${xOf(i).toFixed(1)},${yP(d.punctuality).toFixed(1)}`);
@@ -1253,6 +1855,10 @@
       const dPts = data.map((d, i) => `${xOf(i).toFixed(1)},${yD(d.avgDelay).toFixed(1)}`);
       svg.appendChild(svgEl("polyline", { class: "tp-svg-line is-warn", points: dPts.join(" ") }));
     }
+    if (showCancel) {
+      const cPts = data.map((d, i) => `${xOf(i).toFixed(1)},${yC(d.cancelRate || 0).toFixed(1)}`);
+      svg.appendChild(svgEl("polyline", { class: "tp-svg-line is-late", points: cPts.join(" ") }));
+    }
 
     const step = Math.max(1, Math.ceil(data.length / 10));
     data.forEach((d, i) => {
@@ -1263,12 +1869,17 @@
       const hitW = Math.max(8, iw / Math.max(1, data.length));
       const hit = svgEl("rect", { class: "tp-svg-hit", x: x - hitW / 2, y: padT, width: hitW, height: ih });
       hit.addEventListener("mousemove", (ev) =>
-        showTooltip(ev, [d.label, `Täsmällisyys: ${fmtPct(d.punctuality)}`, `Keskiviive: ${d.avgDelay} min`, `Junia: ${fmtNum(d.total)}`])
+        showTooltip(ev, [
+          d.label,
+          `Täsmällisyys: ${fmtPct(d.punctuality)}`,
+          `Keskiviive: ${d.avgDelay} min`,
+          `Perutut: ${fmtPct(d.cancelRate)} (${fmtNum(d.cancelled)})`,
+          `Junia: ${fmtNum(d.total)}`,
+        ])
       );
       hit.addEventListener("mouseleave", hideTooltip);
       svg.appendChild(hit);
     });
-
     container.appendChild(svg);
   }
 
@@ -1317,26 +1928,209 @@
     container.appendChild(svg);
   }
 
+  function renderHeatmapSvg(container, weekdayHourly) {
+    clear(container);
+    const hasData = weekdayHourly.some((row) => row.some((slot) => slot[0] > 0));
+    if (!hasData) {
+      container.appendChild(el("div", { class: "tp-empty", text: "Lämpökartta vaatii päivitetyn stats.json-tiedoston." }));
+      return;
+    }
+    const cellW = 34;
+    const cellH = 26;
+    const padL = 36;
+    const padT = 22;
+    const w = padL + 24 * cellW + 8;
+    const h = padT + 7 * cellH + 8;
+    const svg = svgEl("svg", { class: "tp-svg", viewBox: `0 0 ${w} ${h}` });
+
+    for (let hr = 0; hr < 24; hr++) {
+      svg.appendChild(
+        svgEl("text", { class: "tp-svg-axis", x: padL + hr * cellW + cellW / 2, y: 14, "text-anchor": "middle" }, [
+          document.createTextNode(String(hr).padStart(2, "0")),
+        ])
+      );
+    }
+
+    WEEKDAY_LABELS.forEach((wdLabel, wd) => {
+      svg.appendChild(
+        svgEl("text", { class: "tp-svg-axis", x: padL - 8, y: padT + wd * cellH + cellH / 2 + 4, "text-anchor": "end" }, [
+          document.createTextNode(wdLabel),
+        ])
+      );
+      for (let hr = 0; hr < 24; hr++) {
+        const slot = weekdayHourly[wd][hr];
+        const op = slot[0];
+        const ot = slot[1];
+        const ds = slot[2];
+        const pct = op > 0 ? (ot / op) * 100 : null;
+        let lvl = "is-empty";
+        if (pct !== null) {
+          if (pct >= 90) lvl = "is-lvl-0";
+          else if (pct >= 85) lvl = "is-lvl-1";
+          else if (pct >= 80) lvl = "is-lvl-2";
+          else if (pct >= 75) lvl = "is-lvl-3";
+          else lvl = "is-lvl-4";
+        }
+        const rect = svgEl("rect", {
+          class: `tp-heatmap-cell ${lvl}`,
+          x: padL + hr * cellW,
+          y: padT + wd * cellH,
+          width: cellW - 2,
+          height: cellH - 2,
+          rx: 3,
+        });
+        if (pct !== null) {
+          const avgD = (ds / op).toLocaleString("fi-FI", { maximumFractionDigits: 1 });
+          rect.addEventListener("mousemove", (ev) =>
+            showTooltip(ev, [`${wdLabel} klo ${String(hr).padStart(2, "0")}`, `Täsmällisyys: ${fmtPct(pct)}`, `Keskiviive: ${avgD} min`, `Junia: ${fmtNum(op)}`])
+          );
+          rect.addEventListener("mouseleave", hideTooltip);
+        }
+        svg.appendChild(rect);
+      }
+    });
+    container.appendChild(svg);
+  }
+
+  function renderYoYSvg(container, legendBox, series, metric) {
+    clear(container);
+    clear(legendBox);
+    if (!series.length) {
+      container.appendChild(el("div", { class: "tp-empty", text: "Ei vuositietoja vertailuun." }));
+      return;
+    }
+    const vals = [];
+    series.forEach((s) => s.months.forEach((m) => { if (m[metric] != null) vals.push(m[metric]); }));
+    if (!vals.length) {
+      container.appendChild(el("div", { class: "tp-empty", text: "Ei dataa valitulle mittarille." }));
+      return;
+    }
+    const w = 960;
+    const h = 240;
+    const padL = 46;
+    const padR = 16;
+    const padT = 16;
+    const padB = 30;
+    const iw = w - padL - padR;
+    const ih = h - padT - padB;
+    const minV = metric === "punctuality" ? Math.max(0, Math.floor((Math.min(...vals) - 5) / 5) * 5) : 0;
+    const maxV = metric === "punctuality" ? 100 : Math.max(5, Math.ceil(Math.max(...vals)));
+    const xOf = (i) => padL + (i / 11) * iw;
+    const yOf = (v) => padT + ((maxV - v) / Math.max(1, maxV - minV)) * ih;
+    const unit = metric === "avgDelay" ? "m" : "%";
+
+    const svg = svgEl("svg", { class: "tp-svg", viewBox: `0 0 ${w} ${h}` });
+    for (let s = 0; s <= 4; s++) {
+      const val = minV + ((maxV - minV) * s) / 4;
+      const y = yOf(val);
+      svg.appendChild(svgEl("line", { class: "tp-svg-grid", x1: padL, y1: y, x2: w - padR, y2: y }));
+      svg.appendChild(svgEl("text", { class: "tp-svg-axis", x: padL - 6, y: y + 4, "text-anchor": "end" }, [document.createTextNode(`${Math.round(val)}${unit}`)]));
+    }
+    MONTH_LABELS.forEach((mo, i) => {
+      svg.appendChild(svgEl("text", { class: "tp-svg-axis", x: xOf(i), y: h - 10, "text-anchor": "middle" }, [document.createTextNode(mo)]));
+    });
+
+    series.forEach((s, sIdx) => {
+      const segments = [];
+      let cur = [];
+      s.months.forEach((m, i) => {
+        if (m[metric] == null) {
+          if (cur.length >= 2) segments.push(cur);
+          cur = [];
+        } else {
+          cur.push(`${xOf(i).toFixed(1)},${yOf(m[metric]).toFixed(1)}`);
+        }
+      });
+      if (cur.length >= 2) segments.push(cur);
+      segments.forEach((pts) => {
+        svg.appendChild(svgEl("polyline", { class: `tp-svg-line is-yoy-${sIdx}`, points: pts.join(" ") }));
+      });
+      legendBox.appendChild(
+        el("span", { class: "tp-leg-item" }, [el("i", { class: `tp-leg-dot is-yoy-${sIdx}` }), String(s.year)])
+      );
+    });
+    container.appendChild(svg);
+  }
+
+  function renderWorstDays(container, worstDays) {
+    clear(container);
+    if (!worstDays.length) {
+      container.appendChild(el("div", { class: "tp-empty", text: "Päiväkohtainen lista vaatii päivitetyn stats.json-tiedoston." }));
+      return;
+    }
+    const table = el("table", { class: "tp-table" }, [
+      el("thead", null, el("tr", null, [
+        el("th", { text: "Päivä" }),
+        el("th", { text: "Täsmällisyys" }),
+        el("th", { text: "Keskiviive" }),
+        el("th", { text: "Perutut" }),
+        el("th", { text: "Vakavat (> 30 min)" }),
+        el("th", { text: "Junia" }),
+      ])),
+      el("tbody", null, worstDays.map((row) => {
+        const [dStr, tot, op, canc, ot, sev, ds] = row;
+        const punct = op ? (ot / op) * 100 : 100;
+        const avgD = op ? ds / op : 0;
+        const cancelRate = tot ? (canc / tot) * 100 : 0;
+        return el("tr", null, [
+          el("td", { class: "mono", text: dStr }),
+          el("td", { class: "mono", text: fmtPct(punct) }),
+          el("td", { class: "mono", text: `${avgD.toLocaleString("fi-FI", { maximumFractionDigits: 1 })} min` }),
+          el("td", { class: "mono", text: `${fmtPct(cancelRate)} (${fmtNum(canc)})` }),
+          el("td", { class: "mono", text: fmtNum(sev) }),
+          el("td", { class: "mono", text: fmtNum(tot) }),
+        ]);
+      })),
+    ]);
+    container.appendChild(table);
+  }
+
+  function exportStatsCsv() {
+    if (!state.lastExportRows.length) return;
+    const header = ["jakso", "tasmallisyys_pct", "keskiviive_min", "peruutus_pct", "perutut_kpl", "ajetut_junat"];
+    const lines = [header.join(";")];
+    state.lastExportRows.forEach((r) => {
+      lines.push([r.label, r.punctuality, r.avgDelay, r.cancelRate, r.cancelled, r.total].join(";"));
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `trainpulse-tilastot-${state.statsRes}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
   function renderStatistics() {
     if (!state.statsData) return;
     const agg = aggregateFilteredStats();
     const s = agg.summary;
+    state.lastExportRows = agg.timeline;
 
     const kpis = $("statsKpis");
     clear(kpis);
     kpis.appendChild(renderKpi("Täsmällisyys", fmtPct(s.punctuality), "Enintään 5 min myöhässä"));
-    kpis.appendChild(renderKpi("Keskiviive", `${s.avgDelay.toLocaleString("fi-FI", { maximumFractionDigits: 1 })} min`, "Ajetut junat"));
+    const pSub = s.p50 != null && s.p90 != null ? `P50 ${s.p50} · P90 ${s.p90} · P95 ${s.p95 ?? "–"} min` : "Ajetut junat";
+    kpis.appendChild(renderKpi("Keskiviive", `${s.avgDelay.toLocaleString("fi-FI", { maximumFractionDigits: 1 })} min`, pSub));
     kpis.appendChild(renderKpi("Junia yhteensä", fmtNum(s.operated), `Kaikki: ${fmtNum(s.totalAll)}`));
     kpis.appendChild(renderKpi("Perutut junat", fmtPct(s.cancellationRate), `${fmtNum(s.cancelled)} kpl`));
     kpis.appendChild(renderKpi("Vakavat viiveet", fmtPct(s.severeRate), `> 30 min: ${fmtNum(s.severe)} kpl`));
+    kpis.appendChild(renderKpi("Viivetunnit", `${fmtNum(s.delayHours)} h`, "Yhteensä ajassa"));
 
     const sub = state.statsData.latestDate ? `Data päivitetty asti ${state.statsData.latestDate}` : "";
-    $("statsTimelineSub").textContent = sub ? `Osuus junista enintään 5 min myöhässä · ${sub}` : "Osuus junista enintään 5 min myöhässä";
+    $("statsTimelineSub").textContent = sub
+      ? `Osuus junista enintään 5 min myöhässä · ${agg.maWin} jakson liukuva ka. · ${sub}`
+      : `Osuus junista enintään 5 min myöhässä · ${agg.maWin} jakson liukuva ka.`;
 
-    renderTimelineSvg($("chartTimeline"), agg.timeline, state.statsShowAvgDelay);
+    renderTimelineSvg($("chartTimeline"), agg.timeline, state.statsShowAvgDelay, state.statsShowCancel);
     renderBarSvg($("chartHourly"), agg.hourly);
+    renderHeatmapSvg($("chartHeatmap"), agg.weekdayHourly);
+    renderYoYSvg($("chartYoY"), $("yoyLegend"), agg.yoySeries, state.yoyMetric);
     renderBarSvg($("chartWeekdays"), agg.weekdays);
     renderBarSvg($("chartSeasonality"), agg.seasonality);
+    renderWorstDays($("chartWorstDays"), agg.worstDays);
 
     // Viiveiden vakavuusjakauma
     const bWrap = $("chartBuckets");
@@ -1358,25 +2152,26 @@
     // Junatyypit
     const tWrap = $("chartTypes");
     clear(tWrap);
-    const table = el("table", { class: "tp-table" }, [
-      el("thead", null, el("tr", null, [
-        el("th", { text: "Tyyppi" }),
-        el("th", { text: "Täsmällisyys" }),
-        el("th", { text: "Keskiviive" }),
-        el("th", { text: "Perutut" }),
-        el("th", { text: "Junia" }),
-      ])),
-      el("tbody", null, agg.trainTypes.map((r) =>
-        el("tr", null, [
-          el("td", { class: "mono", text: r.trainType }),
-          el("td", { class: "mono", text: fmtPct(r.punctuality) }),
-          el("td", { class: "mono", text: `${r.avgDelay} min` }),
-          el("td", { class: "mono", text: fmtPct(r.cancellationRate) }),
-          el("td", { class: "mono", text: fmtNum(r.total) }),
-        ])
-      )),
-    ]);
-    tWrap.appendChild(table);
+    tWrap.appendChild(
+      el("table", { class: "tp-table" }, [
+        el("thead", null, el("tr", null, [
+          el("th", { text: "Tyyppi" }),
+          el("th", { text: "Täsmällisyys" }),
+          el("th", { text: "Keskiviive" }),
+          el("th", { text: "Perutut" }),
+          el("th", { text: "Junia" }),
+        ])),
+        el("tbody", null, agg.trainTypes.map((r) =>
+          el("tr", null, [
+            el("td", { class: "mono", text: r.trainType }),
+            el("td", { class: "mono", text: fmtPct(r.punctuality) }),
+            el("td", { class: "mono", text: `${r.avgDelay} min` }),
+            el("td", { class: "mono", text: fmtPct(r.cancellationRate) }),
+            el("td", { class: "mono", text: fmtNum(r.total) }),
+          ])
+        )),
+      ])
+    );
 
     // Operaattorit
     const oWrap = $("chartOperators");
@@ -1408,6 +2203,42 @@
         ])
       );
     });
+  }
+
+  // ---------- SYVÄLINKIT ----------
+  function applyDeepLinkFromHash() {
+    const raw = location.hash.slice(1);
+    const qIdx = raw.indexOf("?");
+    if (qIdx < 0) return;
+    const tab = raw.slice(0, qIdx);
+    const params = new URLSearchParams(raw.slice(qIdx + 1));
+    if (tab === "junat" && params.get("n")) {
+      const n = Number(params.get("n"));
+      const d = params.get("d") || todayIso();
+      if (n > 0) {
+        $("trainNumInput").value = String(n);
+        $("trainDateInput").value = d;
+        loadTrainDetails(n, d);
+      }
+    } else if (tab === "asemat" && params.get("s")) {
+      const code = params.get("s").toUpperCase();
+      loadStations().then(() => {
+        const st = state.stationMap.get(code);
+        if (st) selectStation(st);
+      }).catch(() => {});
+    } else if (tab === "kartta" && params.get("train")) {
+      const num = Number(params.get("train"));
+      if (num > 0) state.followTrainNum = num;
+    } else if (tab === "tilastot") {
+      if (params.get("cat") != null) {
+        state.statsCat = params.get("cat");
+        document.querySelectorAll("#statsCatChips .chip").forEach((b) =>
+          b.setAttribute("aria-pressed", String(b.dataset.stCat === state.statsCat))
+        );
+      }
+      if (params.get("from")) state.statsYearFrom = params.get("from");
+      if (params.get("to")) state.statsYearTo = params.get("to");
+    }
   }
 
   // ---------- AJASTIMET & TAPAHTUMAT ----------
@@ -1450,8 +2281,17 @@
     }
   }
 
+  function highlightSuggestion(items, idx) {
+    items.forEach((btn, i) => btn.classList.toggle("is-active", i === idx));
+    if (idx >= 0 && items[idx]) items[idx].scrollIntoView({ block: "nearest" });
+  }
+
   function bindEvents() {
     $("liveRefreshBtn").addEventListener("click", refreshLiveDashboard);
+    $("liveTableSearch").addEventListener("input", (e) => {
+      state.liveSearch = e.target.value;
+      renderLiveTable();
+    });
 
     document.querySelectorAll("#liveCatFilter .chip").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1470,12 +2310,13 @@
       });
     });
 
-    // Asemahaku
+    // Asemahaku + näppäimistönavigaatio + ulkopuolelta sulkeminen
     const searchInput = $("stationSearchInput");
     const sugBox = $("stationSuggestions");
     searchInput.addEventListener("input", () => {
       const q = searchInput.value.trim().toLowerCase();
       clear(sugBox);
+      state.suggestionIdx = -1;
       if (q.length < 2) {
         sugBox.hidden = true;
         return;
@@ -1489,17 +2330,39 @@
       }
       matches.forEach((s) => {
         sugBox.appendChild(
-          el("button", {
-            class: "tp-suggestion",
-            type: "button",
-            on: { click: () => selectStation(s) },
-          }, [
+          el("button", { class: "tp-suggestion", type: "button", on: { click: () => selectStation(s) } }, [
             el("span", { text: s.stationName }),
             el("span", { class: "muted mono", text: s.stationShortCode }),
           ])
         );
       });
       sugBox.hidden = false;
+    });
+    searchInput.addEventListener("keydown", (e) => {
+      if (sugBox.hidden) return;
+      const items = Array.from(sugBox.querySelectorAll(".tp-suggestion"));
+      if (!items.length) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state.suggestionIdx = (state.suggestionIdx + 1) % items.length;
+        highlightSuggestion(items, state.suggestionIdx);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        state.suggestionIdx = (state.suggestionIdx - 1 + items.length) % items.length;
+        highlightSuggestion(items, state.suggestionIdx);
+      } else if (e.key === "Enter" && state.suggestionIdx >= 0) {
+        e.preventDefault();
+        items[state.suggestionIdx].click();
+      } else if (e.key === "Escape") {
+        sugBox.hidden = true;
+        state.suggestionIdx = -1;
+      }
+    });
+    document.addEventListener("click", (e) => {
+      if (!sugBox.hidden && !e.target.closest(".tp-search-box")) {
+        sugBox.hidden = true;
+        state.suggestionIdx = -1;
+      }
     });
 
     document.querySelectorAll("#stationCatFilter .chip").forEach((btn) => {
@@ -1521,6 +2384,7 @@
 
     // Kartta
     $("mapDelayedOnly").addEventListener("change", renderMapMarkers);
+    $("mapCatFilter").addEventListener("change", renderMapMarkers);
     $("mapRefreshBtn").addEventListener("click", refreshMapData);
     $("mapDarkTiles").addEventListener("change", syncMapDarkClass);
     const syncMapWithSiteTheme = () => {
@@ -1564,6 +2428,22 @@
     // Kulkukaavio
     $("graphDate").value = todayIso();
     $("graphDrawBtn").addEventListener("click", drawGraphicalSchedule);
+    $("graphSwapBtn").addEventListener("click", () => {
+      const orig = $("graphOrigin");
+      const dest = $("graphDest");
+      const tmp = orig.value;
+      orig.value = dest.value;
+      dest.value = tmp;
+    });
+    document.querySelectorAll("#graphPresets .chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        loadStations().then(() => {
+          $("graphOrigin").value = btn.dataset.orig;
+          $("graphDest").value = btn.dataset.dest;
+          drawGraphicalSchedule();
+        }).catch(() => {});
+      });
+    });
 
     // Tilastot
     document.querySelectorAll("#statsCatChips .chip").forEach((btn) => {
@@ -1575,10 +2455,18 @@
     });
     $("statsYearFrom").addEventListener("change", (e) => {
       state.statsYearFrom = e.target.value;
+      if (state.statsYearFrom && state.statsYearTo && Number(state.statsYearFrom) > Number(state.statsYearTo)) {
+        state.statsYearTo = state.statsYearFrom;
+        $("statsYearTo").value = state.statsYearTo;
+      }
       renderStatistics();
     });
     $("statsYearTo").addEventListener("change", (e) => {
       state.statsYearTo = e.target.value;
+      if (state.statsYearFrom && state.statsYearTo && Number(state.statsYearTo) < Number(state.statsYearFrom)) {
+        state.statsYearFrom = state.statsYearTo;
+        $("statsYearFrom").value = state.statsYearFrom;
+      }
       renderStatistics();
     });
     $("statsRes").addEventListener("change", (e) => {
@@ -1589,6 +2477,15 @@
       state.statsShowAvgDelay = e.target.checked;
       renderStatistics();
     });
+    $("statsShowCancel").addEventListener("change", (e) => {
+      state.statsShowCancel = e.target.checked;
+      renderStatistics();
+    });
+    $("yoyMetric").addEventListener("change", (e) => {
+      state.yoyMetric = e.target.value;
+      renderStatistics();
+    });
+    $("statsExportCsvBtn").addEventListener("click", exportStatsCsv);
     document.querySelectorAll("[data-expand]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const card = btn.closest("[data-card]");
@@ -1598,6 +2495,7 @@
       });
     });
 
+    window.addEventListener("hashchange", applyDeepLinkFromHash);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) stopAllTimers();
       else startTabTimers(state.activeTab);
@@ -1607,7 +2505,6 @@
   window.PulseUI.initTheme();
   bindEvents();
 
-  // Hae status.json alustavasti yläkulman päivitysaikaan
   fetch("data/status.json", { cache: "no-cache" })
     .then((r) => (r.ok ? r.json() : null))
     .then((st) => {
@@ -1625,10 +2522,12 @@
     tabs: TABS,
     storageKey: TAB_KEY,
     defaultTab: "tilanne",
+    normalize: (raw) => String(raw || "").split("?")[0],
     onShow: (t) => {
       state.activeTab = t;
       startTabTimers(t);
     },
   });
   tabsApi.showTab(tabsApi.initialTab());
+  applyDeepLinkFromHash();
 })();

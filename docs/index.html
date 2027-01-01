@@ -59,6 +59,7 @@
             <button class="btn btn-sm" id="liveRefreshBtn" type="button">Päivitä nyt</button>
             <span class="tp-inline-meta" id="liveMeta"></span>
           </div>
+          <div class="tp-norm-compare" id="liveNormCompare" hidden></div>
         </div>
         <div class="kpis four" id="liveKpis" aria-live="polite"></div>
       </section>
@@ -104,10 +105,12 @@
             <span class="eyebrow" id="liveTableSub">Valitse juna avataksesi pysähdysaikataulun ja kokoonpanon</span>
           </div>
           <div class="controls">
+            <input id="liveTableSearch" class="tp-input tp-input-sm" type="search" placeholder="Hae junaa tai asemaa…" aria-label="Hae matkalla olevista junista">
             <div class="chips" id="liveCatFilter" role="group" aria-label="Junaluokka">
               <button class="chip" data-live-cat="PASSENGER" aria-pressed="true" type="button">Henkilöjunat</button>
               <button class="chip" data-live-cat="CARGO" aria-pressed="false" type="button">Tavarajunat</button>
               <button class="chip" data-live-cat="DELAYED" aria-pressed="false" type="button">Myöhässä (&gt; 5 min)</button>
+              <button class="chip" data-live-cat="CANCELLED" aria-pressed="false" type="button">Perutut</button>
             </div>
           </div>
         </header>
@@ -213,6 +216,11 @@
             <span class="eyebrow" id="mapStats">Ladataan junien sijainteja…</span>
           </div>
           <div class="controls tp-map-controls">
+            <select id="mapCatFilter" class="tp-select tp-select-sm" aria-label="Junaluokka kartalla">
+              <option value="ALL">Kaikki junat</option>
+              <option value="PASSENGER">Matkustajajunat</option>
+              <option value="CARGO">Tavarajunat</option>
+            </select>
             <label class="tp-check"><input type="checkbox" id="mapDelayedOnly"> Vain myöhässä (&gt; 5 min)</label>
             <label class="tp-check"><input type="checkbox" id="mapLayerRail" checked> Rataverkko (OpenRailwayMap)</label>
             <label class="tp-check"><input type="checkbox" id="mapLayerVayla"> Väylävirasto WMS</label>
@@ -221,10 +229,14 @@
           </div>
         </header>
         <div id="mapContainer" class="tp-map-container" role="application" aria-label="Suomen rautatieliikenteen live-kartta"></div>
-        <div class="legend">
-          <span class="tp-leg-item"><i class="tp-leg-dot is-ok"></i>Aikataulussa</span>
-          <span class="tp-leg-item"><i class="tp-leg-dot is-late"></i>Myöhässä (&gt; 5 min)</span>
-          <span>· Tiedot päivittyvät 10 s välein. Klikkaa junaa nähdäksesi nopeuden ja linkin junatietoihin.</span>
+        <div class="legend tp-map-legend">
+          <span class="tp-leg-item"><svg class="tp-leg-svg" viewBox="0 0 24 24" aria-hidden="true"><path class="tp-leg-shape is-ok" d="M12 2 L19 12 A7 7 0 1 1 5 12 Z"></path></svg>Matkustajajuna (suunta)</span>
+          <span class="tp-leg-item"><svg class="tp-leg-svg" viewBox="0 0 24 24" aria-hidden="true"><path class="tp-leg-shape is-cargo" d="M12 2 L19 9 L18 20 L6 20 L5 9 Z"></path></svg>Tavarajuna (suunta)</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-ok"></i>≤ 5 min</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-warn"></i>6–15 min</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-late"></i>16–30 min</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-severe"></i>&gt; 30 min</span>
+          <span>· Päivittyy 10 s välein. Klikkaa junaa nähdäksesi tiedot tai seurataksesi sitä.</span>
         </div>
       </section>
     </div>
@@ -258,12 +270,19 @@
 
       <div id="trainResult" hidden>
         <section class="panel" id="trainHeaderCard"></section>
+        <section class="panel" id="trainDelayChartCard" hidden>
+          <header>
+            <h2>Viiveen kehitys matkalla</h2>
+            <span class="eyebrow" id="trainDelayChartSub"></span>
+          </header>
+          <div id="trainDelayChart" class="tp-chart-box"></div>
+        </section>
         <section class="panel" id="trainCompCard" hidden>
           <header>
             <h2>Kalustokokoonpano</h2>
             <span class="eyebrow" id="trainCompSub"></span>
           </header>
-          <div id="trainCompBody" class="tp-comp-grid"></div>
+          <div id="trainCompBody" class="tp-comp-sections"></div>
         </section>
         <section class="panel">
           <header>
@@ -280,6 +299,7 @@
                   <th>Ennuste / toteutunut</th>
                   <th>Raide</th>
                   <th>Viive</th>
+                  <th>Syy</th>
                 </tr>
               </thead>
               <tbody id="trainRowsBody"></tbody>
@@ -350,6 +370,7 @@
             <span class="tp-field-label">Lähtöasema</span>
             <select id="graphOrigin" class="tp-select"></select>
           </label>
+          <button class="btn btn-sm tp-swap-btn" id="graphSwapBtn" type="button" title="Vaihda suunta" aria-label="Vaihda lähtö- ja määräasema">⇄</button>
           <label class="tp-field">
             <span class="tp-field-label">Määräasema</span>
             <select id="graphDest" class="tp-select"></select>
@@ -358,9 +379,28 @@
             <span class="tp-field-label">Päivämäärä</span>
             <input id="graphDate" class="tp-input" type="date">
           </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Aikaväli</span>
+            <select id="graphWindow" class="tp-select">
+              <option value="all">Koko päivä</option>
+              <option value="now6h">±3 h nyt</option>
+            </select>
+          </label>
           <label class="tp-check tp-check-inline"><input type="checkbox" id="graphPassenger" checked> Henkilöjunat</label>
           <label class="tp-check tp-check-inline"><input type="checkbox" id="graphCargo"> Tavarajunat</label>
+          <label class="tp-check tp-check-inline"><input type="checkbox" id="graphBothDirs" checked> Molemmat suunnat</label>
+          <label class="tp-check tp-check-inline"><input type="checkbox" id="graphShowSched"> Suunniteltu aikataulu</label>
           <button class="btn btn-primary" id="graphDrawBtn" type="button">Piirrä kaavio</button>
+        </div>
+        <div class="tp-preset-row">
+          <span class="eyebrow">Pikareitit:</span>
+          <div class="chips" id="graphPresets">
+            <button class="chip" type="button" data-orig="HKI" data-dest="TPE">HKI–TPE</button>
+            <button class="chip" type="button" data-orig="HKI" data-dest="TKU">HKI–TKU</button>
+            <button class="chip" type="button" data-orig="TPE" data-dest="OL">TPE–OL</button>
+            <button class="chip" type="button" data-orig="HKI" data-dest="KVL">HKI–KVL</button>
+            <button class="chip" type="button" data-orig="HKI" data-dest="LPV">HKI–LPV</button>
+          </div>
         </div>
       </section>
       <section class="panel">
@@ -370,10 +410,11 @@
         </header>
         <div id="graphCanvas" class="tp-chart-scroll"></div>
         <div class="legend">
-          <span class="tp-leg-item"><i class="tp-leg-dot is-ok"></i>Aikataulussa</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-ok"></i>Menosuunta</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-ma"></i>Paluusuunta</span>
           <span class="tp-leg-item"><i class="tp-leg-dot is-cargo"></i>Tavarajuna</span>
           <span class="tp-leg-item"><i class="tp-leg-dot is-late"></i>Myöhässä (&gt; 5 min)</span>
-          <span>· Pystyviiva kuvaa nykyhetkeä.</span>
+          <span>· Katkoviiva = suunniteltu aikataulu · Pystyviiva = nykyhetki.</span>
         </div>
       </section>
     </div>
@@ -398,11 +439,12 @@
                 <option value="weekly">Viikko</option>
               </select>
             </label>
+            <button class="btn btn-sm" id="statsExportCsvBtn" type="button">Lataa CSV</button>
           </div>
         </div>
       </section>
 
-      <section class="kpis five" id="statsKpis" aria-live="polite"></section>
+      <section class="kpis six" id="statsKpis" aria-live="polite"></section>
 
       <section class="panel" data-card="timeline">
         <header>
@@ -412,7 +454,7 @@
           </div>
           <div class="controls">
             <label class="tp-check"><input type="checkbox" id="statsShowAvgDelay"> Näytä keskiviive (min)</label>
-            <button class="btn btn-sm" data-expand="timeline" type="button">Laajenna</button>
+            <label class="tp-check"><input type="checkbox" id="statsShowCancel"> Näytä peruutus-%</label>
           </div>
         </header>
         <div id="chartTimeline" class="tp-chart-box"></div>
@@ -420,6 +462,7 @@
           <span class="tp-leg-item"><i class="tp-leg-dot is-ok"></i>Täsmällisyys (%)</span>
           <span class="tp-leg-item"><i class="tp-leg-dot is-ma"></i>Liukuva keskiarvo</span>
           <span class="tp-leg-item"><i class="tp-leg-dot is-warn"></i>Keskiviive (min)</span>
+          <span class="tp-leg-item"><i class="tp-leg-dot is-late"></i>Peruutus-%</span>
         </div>
       </section>
 
@@ -427,11 +470,40 @@
         <header>
           <div>
             <h2>Tuntikohtainen täsmällisyys (00–23)</h2>
-            <span class="eyebrow">Lähtöajan mukaan ryhmiteltynä</span>
+            <span class="eyebrow">Suomen ajassa (Europe/Helsinki) lähtöajan mukaan ryhmiteltynä</span>
           </div>
-          <button class="btn btn-sm" data-expand="hourly" type="button">Laajenna</button>
         </header>
         <div id="chartHourly" class="tp-chart-box"></div>
+      </section>
+
+      <section class="panel" data-card="heatmap">
+        <header>
+          <div>
+            <h2>Viikonpäivä × Tunti -lämpökartta</h2>
+            <span class="eyebrow">Täsmällisyys (%) Suomen ajassa · tummempi punainen = enemmän myöhästymisiä</span>
+          </div>
+        </header>
+        <div id="chartHeatmap" class="tp-chart-scroll"></div>
+      </section>
+
+      <section class="panel" data-card="yoy">
+        <header>
+          <div>
+            <h2>Vuosi vs. Vuosi -vertailu (Tammi–Joulu)</h2>
+            <span class="eyebrow">Eri vuosien kuukausiprofiili päällekkäin</span>
+          </div>
+          <div class="controls">
+            <label class="sel" for="yoyMetric">Mittari
+              <select id="yoyMetric">
+                <option value="punctuality" selected>Täsmällisyys (%)</option>
+                <option value="avgDelay">Keskiviive (min)</option>
+                <option value="cancelRate">Peruutus-%</option>
+              </select>
+            </label>
+          </div>
+        </header>
+        <div id="chartYoY" class="tp-chart-box"></div>
+        <div id="yoyLegend" class="legend"></div>
       </section>
 
       <section class="two-eq" id="statsGrid">
@@ -477,6 +549,16 @@
           </header>
           <div id="chartCauses" class="tp-bars-list"></div>
         </div>
+      </section>
+
+      <section class="panel" data-card="worstDays">
+        <header>
+          <div>
+            <h2>Pahimmat junapäivät (Top 20)</h2>
+            <span class="eyebrow">Kaikki junaluokat yhteensä · järjestetty peruutus-% ja täsmällisyyden mukaan</span>
+          </div>
+        </header>
+        <div id="chartWorstDays" class="tp-table-wrap"></div>
       </section>
     </div>
   </main>

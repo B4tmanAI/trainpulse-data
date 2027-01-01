@@ -3,27 +3,36 @@
   --brand: var(--brand-train);
   --tp-cargo: #0284c7;
   --tp-ma: #2563eb;
-  --tp-late: #be123c;
+  --tp-late: #ea580c;
+  --tp-severe: #be123c;
   --tp-warn: #b45309;
   --tp-ok: #15803d;
+  --tp-marker-stroke: #ffffff;
+  --tp-hm-empty: #eef2f6;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --tp-cargo: #38bdf8;
     --tp-ma: #60a5fa;
-    --tp-late: #fb7185;
+    --tp-late: #fb923c;
+    --tp-severe: #fb7185;
     --tp-warn: #fbbf24;
     --tp-ok: #4ade80;
+    --tp-marker-stroke: #0a0a0a;
+    --tp-hm-empty: #1e293b;
   }
 }
 
 :root[data-theme="dark"] {
   --tp-cargo: #38bdf8;
   --tp-ma: #60a5fa;
-  --tp-late: #fb7185;
+  --tp-late: #fb923c;
+  --tp-severe: #fb7185;
   --tp-warn: #fbbf24;
   --tp-ok: #4ade80;
+  --tp-marker-stroke: #0a0a0a;
+  --tp-hm-empty: #1e293b;
 }
 
 .tabpanel {
@@ -39,8 +48,24 @@
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
+.kpis.six {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+@media (max-width: 1120px) {
+  .kpis.six {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 980px) {
   .kpis.five {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .kpis.six {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -75,6 +100,62 @@
 .tp-inline-meta {
   font-size: 0.78125rem;
   color: var(--muted);
+}
+
+.tp-norm-compare {
+  margin-top: 12px;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--edge);
+  background: var(--soft);
+  font-size: 0.78125rem;
+  color: var(--ink);
+}
+
+.tp-norm-compare.is-good {
+  border-color: color-mix(in srgb, var(--tp-ok) 38%, transparent);
+}
+
+.tp-norm-compare.is-bad {
+  border-color: color-mix(in srgb, var(--tp-severe) 38%, transparent);
+}
+
+.tp-input-sm,
+.tp-select-sm {
+  height: 32px;
+  font-size: 0.8125rem;
+}
+
+.tp-time-orig {
+  color: var(--muted);
+  text-decoration: line-through;
+  margin-right: 6px;
+}
+
+.tp-time-est {
+  color: var(--tp-severe);
+  font-weight: 600;
+}
+
+.tp-swap-btn {
+  height: 36px;
+  padding: 0 10px;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.tp-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
 }
 
 .tp-toolbar {
@@ -153,7 +234,8 @@
 }
 
 .tp-suggestion:hover,
-.tp-suggestion:focus-visible {
+.tp-suggestion:focus-visible,
+.tp-suggestion.is-active {
   background: var(--soft);
 }
 
@@ -281,6 +363,41 @@
 .tp-badge.is-late {
   color: var(--tp-late);
   border-color: color-mix(in srgb, var(--tp-late) 35%, transparent);
+}
+
+.tp-badge.is-severe {
+  color: var(--tp-severe);
+  border-color: color-mix(in srgb, var(--tp-severe) 42%, transparent);
+}
+
+.tp-train-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tp-comp-sections {
+  display: grid;
+  gap: 14px;
+}
+
+.tp-comp-section {
+  display: grid;
+  gap: 8px;
+}
+
+.tp-comp-section-head {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tp-cause-cell {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
 }
 
 .tp-bars-list {
@@ -449,12 +566,18 @@
 }
 
 .tp-popup-late {
-  color: var(--tp-late);
+  color: var(--tp-severe);
   font-weight: 600;
 }
 
-.tp-popup-link {
+.tp-popup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 4px;
+}
+
+.tp-popup-link {
   padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid var(--brand);
@@ -464,6 +587,120 @@
   font-size: 0.75rem;
   cursor: pointer;
 }
+
+.tp-popup-link-sec {
+  background: var(--panel);
+  color: var(--ink);
+  border-color: var(--control-border);
+}
+
+/* Kartan uudet suuntaavat junasymbolit (Leaflet divIcon + DOM SVG) */
+.tp-train-icon {
+  background: transparent;
+  border: 0;
+  overflow: visible;
+}
+
+.tp-map-marker {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.tp-map-marker:hover .tp-map-svg {
+  transform: scale(1.16);
+}
+
+.tp-map-svg {
+  width: 32px;
+  height: 32px;
+  overflow: visible;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+  transition: transform 0.16s var(--ease);
+}
+
+.tp-map-shape {
+  stroke: var(--tp-marker-stroke);
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  fill: var(--tp-ok);
+}
+
+.tp-map-shape.is-ok { fill: var(--tp-ok); }
+.tp-map-shape.is-cargo { fill: var(--tp-cargo); }
+.tp-map-shape.is-warn { fill: var(--tp-warn); }
+.tp-map-shape.is-late { fill: var(--tp-late); }
+.tp-map-shape.is-severe { fill: var(--tp-severe); }
+
+.tp-map-core {
+  fill: var(--tp-marker-stroke);
+  opacity: 0.92;
+}
+
+.tp-map-severe-ring {
+  fill: none;
+  stroke: var(--tp-severe);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+  opacity: 0.95;
+}
+
+.tp-map-marker.is-followed .tp-map-svg {
+  filter: drop-shadow(0 0 6px var(--brand));
+}
+
+.tp-map-follow-ring {
+  fill: none;
+  stroke: var(--tp-ma);
+  stroke-width: 2.2;
+}
+
+.tp-map-delay-tag {
+  position: absolute;
+  top: -7px;
+  right: -12px;
+  min-width: 22px;
+  padding: 1px 4px;
+  border-radius: 999px;
+  font-family: var(--f-num);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  color: #ffffff;
+  background: var(--tp-warn);
+  border: 1px solid var(--tp-marker-stroke);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+}
+
+.tp-map-delay-tag.is-late { background: var(--tp-late); }
+.tp-map-delay-tag.is-severe { background: var(--tp-severe); }
+
+.tp-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.tp-leg-svg {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.tp-leg-shape {
+  stroke: var(--tp-marker-stroke);
+  stroke-width: 1.5;
+}
+
+.tp-leg-shape.is-ok { fill: var(--tp-ok); }
+.tp-leg-shape.is-cargo { fill: var(--tp-cargo); }
 
 /* Junan tiedot & kalustokokoonpano */
 .tp-train-head {
@@ -554,9 +791,59 @@
 }
 
 .tp-svg-line.is-late {
-  stroke: var(--tp-late);
+  stroke: var(--tp-severe);
   stroke-width: 2;
 }
+
+.tp-svg-line.is-return {
+  stroke: var(--tp-ma);
+  stroke-width: 1.75;
+}
+
+.tp-svg-line.is-sched {
+  stroke: var(--muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0.55;
+}
+
+.tp-svg-dot {
+  fill: var(--brand);
+  stroke: var(--panel);
+  stroke-width: 1.5;
+}
+
+.tp-svg-dot.is-warn { fill: var(--tp-warn); }
+.tp-svg-dot.is-late { fill: var(--tp-late); }
+.tp-svg-dot.is-severe { fill: var(--tp-severe); }
+
+.tp-heatmap-cell {
+  stroke: var(--panel);
+  stroke-width: 1.5;
+  cursor: pointer;
+}
+
+.tp-heatmap-cell.is-empty { fill: var(--tp-hm-empty); }
+.tp-heatmap-cell.is-lvl-0 { fill: #15803d; }
+.tp-heatmap-cell.is-lvl-1 { fill: #65a30d; }
+.tp-heatmap-cell.is-lvl-2 { fill: #d97706; }
+.tp-heatmap-cell.is-lvl-3 { fill: #ea580c; }
+.tp-heatmap-cell.is-lvl-4 { fill: #be123c; }
+
+.tp-svg-line.is-yoy-0 { stroke: #15803d; stroke-width: 2.2; }
+.tp-svg-line.is-yoy-1 { stroke: #2563eb; stroke-width: 2; }
+.tp-svg-line.is-yoy-2 { stroke: #d97706; stroke-width: 1.9; }
+.tp-svg-line.is-yoy-3 { stroke: #be123c; stroke-width: 1.8; }
+.tp-svg-line.is-yoy-4 { stroke: #7c3aed; stroke-width: 1.7; }
+.tp-svg-line.is-yoy-5 { stroke: #0284c7; stroke-width: 1.7; }
+
+.tp-leg-dot.is-severe { background: var(--tp-severe); }
+.tp-leg-dot.is-yoy-0 { background: #15803d; }
+.tp-leg-dot.is-yoy-1 { background: #2563eb; }
+.tp-leg-dot.is-yoy-2 { background: #d97706; }
+.tp-leg-dot.is-yoy-3 { background: #be123c; }
+.tp-leg-dot.is-yoy-4 { background: #7c3aed; }
+.tp-leg-dot.is-yoy-5 { background: #0284c7; }
 
 .tp-svg-area {
   fill: var(--brand);
@@ -572,7 +859,7 @@
 }
 
 .tp-svg-bar.is-late {
-  fill: var(--tp-late);
+  fill: var(--tp-severe);
 }
 
 .tp-svg-now {
