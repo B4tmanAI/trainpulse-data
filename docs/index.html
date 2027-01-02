@@ -291,6 +291,43 @@
 
         <article class="panel tp-train-card" id="trainHeaderCard"></article>
 
+        <section class="panel" id="trainDelayChartCard" hidden>
+          <header>
+            <h2>Viiveen kehitys matkalla</h2>
+            <span class="eyebrow" id="trainDelayChartSub"></span>
+          </header>
+          <div id="trainDelayChart" class="tp-chart-box"></div>
+        </section>
+        <section class="panel" id="trainCompCard" hidden>
+          <header>
+            <h2>Kalustokokoonpano</h2>
+            <span class="eyebrow" id="trainCompSub"></span>
+          </header>
+          <div id="trainCompBody" class="tp-comp-sections"></div>
+        </section>
+        <section class="panel" id="trainTimetableCard">
+          <header>
+            <h2>Aikataulu ja pysähdykset</h2>
+            <span class="eyebrow" id="trainRowsSub"></span>
+          </header>
+          <div class="tp-table-wrap">
+            <table class="tp-table">
+              <thead>
+                <tr>
+                  <th scope="col">Asema</th>
+                  <th scope="col">Tapahtuma</th>
+                  <th scope="col">Aikataulu</th>
+                  <th scope="col">Ennuste / toteutunut</th>
+                  <th scope="col">Raide</th>
+                  <th scope="col">Viive</th>
+                  <th scope="col">Syy</th>
+                </tr>
+              </thead>
+              <tbody id="trainRowsBody"></tbody>
+            </table>
+          </div>
+        </section>
+
         <section class="panel tp-train-history" id="trainHistoryCard" hidden>
           <header>
             <div>
@@ -335,43 +372,6 @@
                 <tbody id="trainHistoryRecentBody"></tbody>
               </table>
             </div>
-          </div>
-        </section>
-
-        <section class="panel" id="trainDelayChartCard" hidden>
-          <header>
-            <h2>Viiveen kehitys matkalla</h2>
-            <span class="eyebrow" id="trainDelayChartSub"></span>
-          </header>
-          <div id="trainDelayChart" class="tp-chart-box"></div>
-        </section>
-        <section class="panel" id="trainCompCard" hidden>
-          <header>
-            <h2>Kalustokokoonpano</h2>
-            <span class="eyebrow" id="trainCompSub"></span>
-          </header>
-          <div id="trainCompBody" class="tp-comp-sections"></div>
-        </section>
-        <section class="panel" id="trainTimetableCard">
-          <header>
-            <h2>Aikataulu ja pysähdykset</h2>
-            <span class="eyebrow" id="trainRowsSub"></span>
-          </header>
-          <div class="tp-table-wrap">
-            <table class="tp-table">
-              <thead>
-                <tr>
-                  <th scope="col">Asema</th>
-                  <th scope="col">Tapahtuma</th>
-                  <th scope="col">Aikataulu</th>
-                  <th scope="col">Ennuste / toteutunut</th>
-                  <th scope="col">Raide</th>
-                  <th scope="col">Viive</th>
-                  <th scope="col">Syy</th>
-                </tr>
-              </thead>
-              <tbody id="trainRowsBody"></tbody>
-            </table>
           </div>
         </section>
       </div>
