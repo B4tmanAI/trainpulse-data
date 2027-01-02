@@ -456,6 +456,21 @@
   }
 
   // ---------- MATKUSTAJATIEDOTTEET (JUNIEN YHTEYDESSÄ) ----------
+  const ROUTINE_NOTICE_PATTERNS = [
+    /^vain kaukojunien lipulla\.?$/i,
+    /^vr:n liikennöimä junayhteys\.?$/i,
+  ];
+  const DISRUPTION_NOTICE_RE = /myöhä|korva|bussi|puuttuu|ratatyö|pime|peru|syy:|häiriö|huomio!|muutoksia/i;
+  const MESSAGE_KIND_ORDER = { disruption: 0, info: 1, routine: 2 };
+
+  function classifyMessageText(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return "routine";
+    if (ROUTINE_NOTICE_PATTERNS.some((re) => re.test(clean))) return "routine";
+    if (DISRUPTION_NOTICE_RE.test(clean)) return "disruption";
+    return "info";
+  }
+
   function extractMessageText(m) {
     if (!m || typeof m !== "object") return "";
     const vt = m.video && m.video.text;
@@ -473,6 +488,8 @@
       if (!m || m.trainNumber == null) return;
       const text = extractMessageText(m);
       if (!text) return;
+      const kind = classifyMessageText(text);
+      if (kind === "routine") return;
       const num = Number(m.trainNumber);
       if (!Number.isFinite(num)) return;
       const arr = map.get(num) || [];
@@ -481,6 +498,7 @@
       if (!dup) {
         arr.push({
           text,
+          kind,
           departureDate: depDate,
           stations: Array.isArray(m.stations) ? m.stations : [],
           startValidity: m.startValidity || "",
@@ -488,6 +506,9 @@
         });
       }
       map.set(num, arr);
+    });
+    map.forEach((arr) => {
+      arr.sort((a, b) => (MESSAGE_KIND_ORDER[a.kind] ?? 1) - (MESSAGE_KIND_ORDER[b.kind] ?? 1));
     });
     state.messages = Array.isArray(list) ? list : [];
     state.messagesByTrain = map;
@@ -512,17 +533,18 @@
     if (!arr || !arr.length) return [];
     const targetDate = departureDate ? String(departureDate).slice(0, 10) : "";
     if (!targetDate) return arr;
-    const filtered = arr.filter((m) => !m.departureDate || m.departureDate === targetDate);
-    return filtered;
+    return arr.filter((m) => !m.departureDate || m.departureDate === targetDate);
   }
 
   function trainNoticePill(train) {
     if (!train) return null;
     const msgs = getTrainMessages(train.trainNumber, train.departureDate);
     if (!msgs.length) return null;
+    const hasDisruption = msgs.some((m) => m.kind === "disruption");
     const label = msgs.length > 1 ? `Tiedote (${msgs.length})` : "Tiedote";
     const tip = msgs.map((m) => m.text).join("\n—\n");
-    return el("span", { class: "tp-notice-pill", text: label, title: tip });
+    const cls = hasDisruption ? "tp-notice-pill" : "tp-notice-pill is-info";
+    return el("span", { class: cls, text: label, title: tip });
   }
 
   function indexLocations(list) {
@@ -1521,7 +1543,10 @@
         : el("div", { text: "Aikataulussa" }),
       el("div", { class: "muted", text: isCargo ? "Tavarajuna" : t ? CAT_LABELS[t.trainCategory] || t.trainCategory : "Matkustajajuna" }),
       msgs.length
-        ? el("div", { class: "tp-popup-notice", text: msgs[0].text.length > 140 ? `${msgs[0].text.slice(0, 140)}…` : msgs[0].text })
+        ? el("div", {
+            class: msgs[0].kind === "disruption" ? "tp-popup-notice" : "tp-popup-notice is-info",
+            text: msgs[0].text.length > 140 ? `${msgs[0].text.slice(0, 140)}…` : msgs[0].text,
+          })
         : null,
       el("div", { class: "tp-popup-actions" }, [
         el("button", {
@@ -2211,7 +2236,8 @@
     const msgs = getTrainMessages(train.trainNumber, train.departureDate);
     let noticesEl = null;
     if (msgs.length) {
-      noticesEl = el("div", { class: "tp-train-notices", role: "note" }, [
+      const hasDisruption = msgs.some((m) => m.kind === "disruption");
+      noticesEl = el("div", { class: hasDisruption ? "tp-train-notices" : "tp-train-notices is-info", role: "note" }, [
         el("div", { class: "tp-train-notices-head" }, [
           el("span", { text: `Matkustajatiedotteet (${msgs.length})` }),
         ]),
