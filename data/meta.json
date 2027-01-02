@@ -1,6 +1,6 @@
 {
-  "updatedAt": "2027-01-01T18:44:39Z",
-  "latestDate": "2026-12-31",
+  "updatedAt": "2027-01-02T02:08:06Z",
+  "latestDate": "2027-01-01",
   "years": [
     2020,
     2021,
@@ -8,11 +8,12 @@
     2023,
     2024,
     2025,
-    2026
+    2026,
+    2027
   ],
-  "dbRowCount": 4240974,
-  "totalTrains": 3202137,
-  "statsBytes": 257504,
-  "networkBytes": 550142,
-  "networkDays": 2557
+  "dbRowCount": 4242409,
+  "totalTrains": 3203275,
+  "statsBytes": 265499,
+  "networkBytes": 589719,
+  "networkDays": 2558
 }
