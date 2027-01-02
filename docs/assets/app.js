@@ -3,10 +3,20 @@
 
   const API_BASE = "https://rata.digitraffic.fi/api/v1";
   const DIGITRAFFIC_USER = "B4tmanAI/TrainPulse 1.0";
-  const TABS = ["tilanne", "asemat", "kartta", "verkko", "junat", "kaavio", "tilastot"];
+  const TABS = ["tilanne", "asemat", "junat", "kartta", "verkko", "kaavio", "tilastot"];
   const TAB_KEY = "tp-tab";
   const FAV_STATIONS_KEY = "tp-fav-stations";
   const FAV_TRAINS_KEY = "tp-fav-trains";
+  const TRAIN_HISTORY_SHARDS = 16;
+  const DEFAULT_PAGE_TITLE = "Junaliikenne · TrainPulse";
+  const ORIGIN_TAB_BACK_LABELS = {
+    tilanne: "← Takaisin Tilannekuvaan",
+    asemat: "← Takaisin Asematauluun",
+    kartta: "← Takaisin kartalle",
+    verkko: "← Takaisin rataverkkoon",
+    kaavio: "← Takaisin kulkukaavioon",
+    tilastot: "← Takaisin tilastoihin",
+  };
 
   const CAT_LABELS = {
     "Long-distance": "Kaukoliikenne",
@@ -73,9 +83,13 @@
     stationTrains: [],
     suggestionIdx: -1,
     selectedTrain: null,
+    selectedTrainNum: null,
     selectedTrainDate: todayIso(),
     selectedTrainComp: null,
     selectedTrainLoc: null,
+    trainReturnTab: null,
+    trainHistoryShards: new Map(),
+    trainLoadSeq: 0,
     trainMiniMap: null,
     trainMiniMapLayers: null,
     trainMiniMapMarker: null,
@@ -430,12 +444,108 @@
     }
   }
 
-  function openTrainDetails(trainNumber, dateStr) {
+  function runViewTransition(updateFn, afterFn) {
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (document.startViewTransition && !reduced) {
+      try {
+        const transition = document.startViewTransition(updateFn);
+        if (afterFn) transition.finished.finally(afterFn);
+        return;
+      } catch (e) {}
+    }
+    updateFn();
+    if (afterFn) afterFn();
+  }
+
+  function setTrainFocusMode(active, opts) {
+    const cfg = opts || {};
+    const searchPanel = $("trainSearchPanel");
+    const advPanel = $("trainAdvPanel");
+    const resultWrap = $("trainResult");
+    const apply = () => {
+      if (searchPanel) searchPanel.hidden = active;
+      if (advPanel) advPanel.hidden = active;
+      if (resultWrap) resultWrap.hidden = !active;
+      const originBtn = $("trainBackOriginBtn");
+      if (originBtn) {
+        const label = active && state.trainReturnTab ? ORIGIN_TAB_BACK_LABELS[state.trainReturnTab] : "";
+        if (label) {
+          originBtn.textContent = label;
+          originBtn.hidden = false;
+        } else {
+          originBtn.hidden = true;
+        }
+      }
+      const focusDate = $("trainFocusDate");
+      if (focusDate && state.selectedTrainDate) focusDate.value = state.selectedTrainDate;
+      const todayBtn = $("trainFocusTodayBtn");
+      if (todayBtn) todayBtn.hidden = !active || state.selectedTrainDate === todayIso();
+    };
+    const after = () => {
+      if (active && cfg.moveFocus) {
+        const heading = $("trainFocusHeading");
+        if (heading) heading.focus({ preventScroll: true });
+        else if ($("trainBackBaseBtn")) $("trainBackBaseBtn").focus({ preventScroll: true });
+      } else if (!active && cfg.focusSearch && $("trainNumInput")) {
+        $("trainNumInput").focus({ preventScroll: true });
+      }
+    };
+    runViewTransition(apply, after);
+  }
+
+  function navigateToTrain(trainNumber, dateStr, opts) {
+    const cfg = opts || {};
+    const num = Number(trainNumber);
+    if (!Number.isFinite(num) || num <= 0) return;
     const d = dateStr || todayIso();
-    $("trainNumInput").value = String(trainNumber);
+    const targetHash = `junat?n=${encodeURIComponent(num)}&d=${encodeURIComponent(d)}`;
+    $("trainNumInput").value = String(num);
     $("trainDateInput").value = d;
-    tabsApi.goTab("junat");
-    loadTrainDetails(Number(trainNumber), d);
+    if (cfg.replaceHistory) {
+      if (history && history.replaceState) history.replaceState(null, "", `#${targetHash}`);
+      tabsApi.showTab("junat");
+      loadTrainDetails(num, d);
+      return;
+    }
+    if (location.hash.slice(1) !== targetHash) {
+      location.hash = targetHash;
+      window.scrollTo(0, 0);
+    } else {
+      tabsApi.showTab("junat");
+      loadTrainDetails(num, d);
+      window.scrollTo(0, 0);
+    }
+  }
+
+  function openTrainDetails(trainNumber, dateStr, opts) {
+    const cfg = opts || {};
+    if (cfg.fromBaseSearch) {
+      state.trainReturnTab = null;
+    } else if (state.activeTab && state.activeTab !== "junat") {
+      state.trainReturnTab = state.activeTab;
+    }
+    navigateToTrain(trainNumber, dateStr || todayIso(), { replaceHistory: Boolean(cfg.replaceHistory) });
+  }
+
+  function closeTrainDetails(opts) {
+    const cfg = opts || {};
+    const wasActive = state.selectedTrainNum !== null || !$("trainResult").hidden;
+    state.trainLoadSeq++;
+    destroyTrainMiniMap();
+    state.selectedTrain = null;
+    state.selectedTrainNum = null;
+    state.selectedTrainComp = null;
+    state.selectedTrainLoc = null;
+    state.trainReturnTab = null;
+    document.title = DEFAULT_PAGE_TITLE;
+    if (wasActive || cfg.force) {
+      setTrainFocusMode(false, { focusSearch: cfg.focusSearch !== false });
+    }
+    if (cfg.updateHash !== false && location.hash.slice(1) !== "junat") {
+      location.hash = "junat";
+    }
+    renderTrainFavs();
+    renderAdvancedSearch();
   }
 
   function openStationBoard(code) {
@@ -1739,18 +1849,39 @@
       bar.hidden = false;
       favs.forEach((num) => {
         wrap.appendChild(
-          el("button", { class: "chip", type: "button", text: `Juna ${num}`, on: { click: () => openTrainDetails(num, $("trainDateInput").value || todayIso()) } })
+          el("button", {
+            class: "chip",
+            type: "button",
+            text: `Juna ${num}`,
+            on: { click: () => openTrainDetails(num, $("trainDateInput").value || todayIso(), { fromBaseSearch: true }) },
+          })
         );
       });
     }
+    const activeNum = state.selectedTrainNum || (state.selectedTrain ? state.selectedTrain.trainNumber : null);
+    const isFav = activeNum !== null && favs.includes(Number(activeNum));
+    const label = isFav ? "Poista suosikeista" : "Lisää suosikkeihin";
     const btn = $("trainFavBtn");
-    if (state.selectedTrain) {
-      btn.hidden = false;
-      const isFav = favs.includes(state.selectedTrain.trainNumber);
-      btn.textContent = isFav ? "Poista suosikeista" : "Lisää suosikkeihin";
-    } else {
-      btn.hidden = true;
+    if (btn) {
+      btn.hidden = activeNum === null;
+      btn.textContent = label;
     }
+    const focusBtn = $("trainFocusFavBtn");
+    if (focusBtn) {
+      focusBtn.hidden = activeNum === null;
+      focusBtn.textContent = label;
+      focusBtn.setAttribute("aria-pressed", String(isFav));
+    }
+  }
+
+  function toggleSelectedTrainFav() {
+    const activeNum = state.selectedTrainNum || (state.selectedTrain ? state.selectedTrain.trainNumber : null);
+    if (activeNum === null) return;
+    const num = Number(activeNum);
+    const favs = readStorageList(FAV_TRAINS_KEY);
+    const next = favs.includes(num) ? favs.filter((x) => x !== num) : [...favs, num];
+    writeStorageList(FAV_TRAINS_KEY, next);
+    renderTrainFavs();
   }
 
   function renderTrainDelayChart(train) {
@@ -2063,19 +2194,17 @@
     const headRow = el("div", { class: "tp-train-card-head" }, [
       el("div", { class: "tp-train-card-title-wrap" }, [
         el("div", { class: "eyebrow", text: `${CAT_LABELS[train.trainCategory] || train.trainCategory} · ${(train.operatorShortCode || "").toUpperCase()} · ${train.departureDate}` }),
-        el("h2", { text: `${trainTitle(train)}: ${stationName(route.origin)} → ${stationName(route.dest)}` }),
+        el("h2", { id: "trainFocusHeading", tabindex: "-1", text: `${trainTitle(train)}: ${stationName(route.origin)} → ${stationName(route.dest)}` }),
         el("div", { class: "tp-train-card-badges" }, [
           el("span", { class: `tp-badge ${prog.statusClass}`, text: prog.statusLabel }),
           delayBadge(delay, train.cancelled),
         ]),
       ]),
-      el("div", { class: "tp-train-head-actions" }, [
-        el("button", { class: "btn btn-sm", type: "button", text: "← Edellinen päivä", on: { click: () => openTrainDetails(train.trainNumber, shiftDateIso(dateStr, -1)) } }),
-        el("button", { class: "btn btn-sm", type: "button", text: "Seuraava päivä →", on: { click: () => openTrainDetails(train.trainNumber, shiftDateIso(dateStr, 1)) } }),
-        dateStr === todayIso() && hasGps
-          ? el("button", { class: "btn btn-sm", type: "button", text: "Näytä kartalla", on: { click: () => openTrainOnMap(train.trainNumber) } })
-          : null,
-      ]),
+      dateStr === todayIso() && hasGps
+        ? el("div", { class: "tp-train-head-actions" }, [
+            el("button", { class: "btn btn-sm", type: "button", text: "Näytä kartalla", on: { click: () => openTrainOnMap(train.trainNumber) } }),
+          ])
+        : null,
     ]);
 
     // Visuaalinen reittijana
@@ -2276,7 +2405,7 @@
         ensureMessages(false).catch(() => []),
       ]);
       const fresh = Array.isArray(details) ? details[0] : null;
-      if (!fresh || !state.selectedTrain || state.selectedTrain.trainNumber !== fresh.trainNumber) return;
+      if (!fresh || state.selectedTrainNum !== fresh.trainNumber) return;
       const loc = Array.isArray(locs) && locs[0] ? locs[0] : state.selectedTrainLoc;
       state.selectedTrain = fresh;
       state.selectedTrainLoc = loc || null;
@@ -2287,44 +2416,428 @@
     } catch (e) {}
   }
 
+  function fmtDateFi(dateStr) {
+    if (!dateStr || typeof dateStr !== "string") return "–";
+    const parts = dateStr.slice(0, 10).split("-");
+    if (parts.length !== 3) return dateStr;
+    return `${Number(parts[2])}.${Number(parts[1])}.${parts[0]}`;
+  }
+
+  function fmtDateWithWeekdayFi(dateStr) {
+    if (!dateStr || typeof dateStr !== "string") return "–";
+    const d = new Date(`${dateStr.slice(0, 10)}T12:00:00`);
+    if (Number.isNaN(d.getTime())) return fmtDateFi(dateStr);
+    const wd = WEEKDAY_LABELS[(d.getDay() + 6) % 7];
+    return `${wd} ${fmtDateFi(dateStr)}`;
+  }
+
+  function fmtHistMin(val) {
+    if (val == null || !Number.isFinite(val)) return "–";
+    return val > 180 ? ">180 min" : `${Math.round(val)} min`;
+  }
+
+  function fmtDelayNum(val) {
+    return typeof val === "number" && Number.isFinite(val)
+      ? `${val.toLocaleString("fi-FI", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} min`
+      : "–";
+  }
+
+  function trainVerdictMeta(punctPct) {
+    if (punctPct >= 90) return { label: "Erittäin täsmällinen", cls: "is-ok" };
+    if (punctPct >= 80) return { label: "Pääosin aikataulussa", cls: "is-ok" };
+    if (punctPct >= 65) return { label: "Melko usein myöhässä", cls: "is-warn" };
+    return { label: "Usein myöhässä", cls: "is-severe" };
+  }
+
+  function punctToneClass(pct) {
+    if (pct >= 85) return "is-ok";
+    if (pct >= 75) return "is-warn";
+    if (pct >= 60) return "is-late";
+    return "is-severe";
+  }
+
+  async function ensureTrainHistory(trainNumber) {
+    const num = Number(trainNumber);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    const shard = Math.abs(Math.trunc(num)) % TRAIN_HISTORY_SHARDS;
+    let payload = null;
+    if (state.trainHistoryShards.has(shard)) {
+      payload = state.trainHistoryShards.get(shard);
+    } else {
+      try {
+        const res = await fetch(`data/trains/${shard}.json`, { cache: "no-cache" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        payload = await res.json();
+        state.trainHistoryShards.set(shard, payload);
+      } catch (e) {
+        state.trainHistoryShards.set(shard, null);
+        return null;
+      }
+    }
+    if (!payload || !payload.trains) return null;
+    const record = payload.trains[String(num)];
+    if (!record) return null;
+    return {
+      record,
+      causeCodes: Array.isArray(payload.causeCodes) ? payload.causeCodes : [],
+      benchmarks: payload.benchmarks || {},
+      latestDate: payload.latestDate || null,
+    };
+  }
+
+  function renderTrainYearlySvg(container, yearlyRows) {
+    clear(container);
+    if (!Array.isArray(yearlyRows) || !yearlyRows.length) {
+      container.appendChild(el("div", { class: "muted", text: "Ei vuosikohtaista dataa." }));
+      return;
+    }
+    const w = 460;
+    const h = 210;
+    const padL = 40;
+    const padR = 14;
+    const padT = 18;
+    const padB = 30;
+    const iw = w - padL - padR;
+    const ih = h - padT - padB;
+    const n = yearlyRows.length;
+    const slotW = iw / n;
+    const barW = Math.min(44, Math.max(14, slotW * 0.62));
+    const yOf = (pct) => padT + ((100 - Math.max(0, Math.min(100, pct))) / 100) * ih;
+
+    const svg = svgEl("svg", {
+      class: "tp-svg",
+      viewBox: `0 0 ${w} ${h}`,
+      role: "img",
+      "aria-label": "Junan vuosikohtainen täsmällisyys prosentteina",
+    });
+
+    [0, 25, 50, 75, 100].forEach((tick) => {
+      const y = yOf(tick);
+      svg.appendChild(svgEl("line", { class: "tp-svg-grid", x1: padL, y1: y, x2: w - padR, y2: y }));
+      svg.appendChild(
+        svgEl("text", { class: "tp-svg-axis", x: padL - 6, y: y + 4, "text-anchor": "end" }, [
+          document.createTextNode(`${tick}%`),
+        ])
+      );
+    });
+
+    yearlyRows.forEach((row, i) => {
+      const yr = row[0];
+      const op = row[1] || 0;
+      const ot5 = row[2] || 0;
+      const dsum = row[3] || 0;
+      const canc = row[4] || 0;
+      const pct = op > 0 ? (ot5 / op) * 100 : 0;
+      const avgD = op > 0 ? dsum / op : 0;
+      const cx = padL + i * slotW + slotW / 2;
+      const x = cx - barW / 2;
+      const y = op > 0 ? yOf(pct) : h - padB;
+      const bh = Math.max(0, h - padB - y);
+      const barCls = op <= 0 ? "tp-svg-bar" : pct >= 85 ? "tp-svg-bar is-ok" : pct >= 70 ? "tp-svg-bar is-warn" : "tp-svg-bar is-late";
+      const rect = svgEl("rect", { class: barCls, x, y, width: barW, height: bh, rx: 3 });
+      svg.appendChild(rect);
+      if (op > 0 && n <= 8) {
+        svg.appendChild(
+          svgEl("text", { class: "tp-svg-axis", x: cx, y: Math.max(padT + 9, y - 5), "text-anchor": "middle" }, [
+            document.createTextNode(`${Math.round(pct)}%`),
+          ])
+        );
+      }
+      svg.appendChild(
+        svgEl("text", { class: "tp-svg-axis", x: cx, y: h - 10, "text-anchor": "middle" }, [
+          document.createTextNode(String(yr)),
+        ])
+      );
+      const hit = svgEl("rect", { class: "tp-svg-hit", x: padL + i * slotW, y: padT, width: slotW, height: ih });
+      hit.addEventListener("mousemove", (ev) =>
+        showTooltip(ev, [
+          `Vuosi ${yr}`,
+          `Täsmällisyys (≤ 5 min): ${op > 0 ? fmtPct(pct) : "–"}`,
+          `Ajettu: ${fmtNum(op)} · Peruttu: ${fmtNum(canc)}`,
+          `Keskiviive: ${op > 0 ? fmtDelayNum(avgD) : "–"}`,
+        ])
+      );
+      hit.addEventListener("mouseleave", hideTooltip);
+      svg.appendChild(hit);
+    });
+    container.appendChild(svg);
+  }
+
+  async function renderTrainHistoryCard(trainNumber, currentDate, seq) {
+    const card = $("trainHistoryCard");
+    const sub = $("trainHistorySub");
+    const badge = $("trainHistoryVerdictBadge");
+    const summaryEl = $("trainHistorySummary");
+    const kpisEl = $("trainHistoryKpis");
+    const gridEl = $("trainHistoryGrid");
+    const yearlyEl = $("trainHistoryYearly");
+    const bucketsEl = $("trainHistoryBuckets");
+    const causesWrap = $("trainHistoryCausesWrap");
+    const causesEl = $("trainHistoryCauses");
+    const wdWrap = $("trainHistoryWeekdaysWrap");
+    const wdEl = $("trainHistoryWeekdays");
+    const recentWrap = $("trainHistoryRecentWrap");
+    const recentBody = $("trainHistoryRecentBody");
+    if (!card) return;
+
+    card.hidden = false;
+    sub.textContent = "Ladataan junan kulkuhistoriaa…";
+    badge.hidden = true;
+    summaryEl.textContent = "Haetaan historiallisia kulkuja arkistosta…";
+    clear(kpisEl);
+    clear(yearlyEl);
+    clear(bucketsEl);
+    clear(causesEl);
+    clear(wdEl);
+    clear(recentBody);
+    gridEl.hidden = true;
+    causesWrap.hidden = true;
+    wdWrap.hidden = true;
+    recentWrap.hidden = true;
+
+    const [hist] = await Promise.all([
+      ensureTrainHistory(trainNumber),
+      state.statsData ? Promise.resolve(state.statsData) : ensureStatsData().catch(() => null),
+    ]);
+    if (seq !== state.trainLoadSeq) return;
+
+    if (!hist || !hist.record) {
+      sub.textContent = "Ei historiatietoa";
+      summaryEl.textContent = `Junalle ${trainNumber} ei löytynyt historiallisia kulkuja arkistosta.`;
+      return;
+    }
+
+    const { record, causeCodes, benchmarks } = hist;
+    const [totalAll, operated, cancelled, onTime5, onTime3, delaySum, maxDelaySum, worstDelay, p50, p90] = record.s || [];
+    const [depDelayed, recovered, depDelaySum, depSamples] = record.r || [0, 0, 0, 0];
+    const buckets = Array.isArray(record.b) ? record.b : [0, 0, 0, 0, 0];
+    const yearly = Array.isArray(record.y) ? record.y : [];
+    const weekdays = Array.isArray(record.w) ? record.w : [];
+    const causes = Array.isArray(record.k) ? record.k : [];
+    const recent = Array.isArray(record.h) ? record.h : [];
+
+    const catKeys = ["Long-distance", "Commuter", "Cargo"];
+    const catKey = catKeys[record.c] || "";
+    const catName = CAT_LABELS[catKey] || "sama luokka";
+    const routeText = record.o && record.d ? `${stationName(record.o)} → ${stationName(record.d)} · ` : "";
+    const rangeText = record.f && record.u ? `${fmtDateFi(record.f)}–${fmtDateFi(record.u)}` : "";
+    sub.textContent = `${routeText}${catName}${rangeText ? ` · ${rangeText}` : ""}`;
+
+    const punct5 = operated > 0 ? (onTime5 / operated) * 100 : null;
+    const punct3 = operated > 0 ? (onTime3 / operated) * 100 : null;
+    const avgDelay = operated > 0 ? delaySum / operated : null;
+    const avgPeak = operated > 0 ? maxDelaySum / operated : null;
+    const cancelRate = totalAll > 0 ? (cancelled / totalAll) * 100 : 0;
+
+    const bench = benchmarks ? benchmarks[String(record.c)] : null;
+    const benchOp = bench && bench[1] ? bench[1] : 0;
+    const benchPunct5 = benchOp > 0 ? (bench[3] / benchOp) * 100 : null;
+    const benchDiff = punct5 !== null && benchPunct5 !== null ? punct5 - benchPunct5 : null;
+    const diffStr =
+      benchDiff !== null
+        ? `${benchDiff >= 0 ? "+" : "−"}${Math.abs(benchDiff).toLocaleString("fi-FI", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %-yks.`
+        : "";
+
+    if (punct5 !== null) {
+      const verdict = trainVerdictMeta(punct5);
+      badge.textContent = verdict.label;
+      badge.className = `tp-badge ${verdict.cls}`;
+      badge.hidden = false;
+      const cmpSentence =
+        benchDiff !== null
+          ? ` (${diffStr} ${catName.toLowerCase()}n keskiarvosta ${fmtPct(benchPunct5)})`
+          : "";
+      summaryEl.textContent =
+        `Juna ${trainNumber} on ollut saapumisaikataulussa (≤ 5 min) ${fmtPct(punct5)} ajetuista vuoroista${cmpSentence}. ` +
+        `Keskimääräinen saapumisviive on ${fmtDelayNum(avgDelay)} (mediaani ${fmtHistMin(p50)}, P90 ${fmtHistMin(p90)}).`;
+    } else {
+      badge.textContent = "Vain peruttuja";
+      badge.className = "tp-badge is-severe";
+      badge.hidden = false;
+      summaryEl.textContent = `Junalla ${trainNumber} ei ole ajettuja vuoroja historiassa (${fmtNum(cancelled)} peruttu).`;
+    }
+
+    // 6 KPI-korttia
+    const punctDelta = benchDiff !== null ? `${diffStr} vs. luokka` : null;
+    const punctDeltaCls = benchDiff !== null ? (benchDiff >= 0 ? "good" : "bad") : "";
+    const punctSub = catKey === "Commuter" && punct3 !== null ? `≤ 3 min: ${fmtPct(punct3)}` : `Ajoissa ${fmtNum(onTime5)} kpl`;
+    kpisEl.appendChild(renderKpi("Täsmällisyys (≤ 5 min)", punct5 !== null ? fmtPct(punct5) : "–", punctSub, punctDelta, punctDeltaCls));
+    kpisEl.appendChild(renderKpi("Keskiviive (saap.)", avgDelay !== null ? fmtDelayNum(avgDelay) : "–", `Med. ${fmtHistMin(p50)} · P90 ${fmtHistMin(p90)}`));
+    kpisEl.appendChild(renderKpi("Ajetut vuorot", fmtNum(operated), `Yhteensä ${fmtNum(totalAll)} merkintää`));
+    kpisEl.appendChild(renderKpi("Perutut vuorot", fmtPct(cancelRate), `${fmtNum(cancelled)} kpl peruttu`));
+    kpisEl.appendChild(renderKpi("Huippuviive keskim.", avgPeak !== null ? fmtDelayNum(avgPeak) : "–", `Ennätys +${fmtNum(worstDelay)} min`));
+
+    if (depDelayed >= 5) {
+      const recPct = (recovered / depDelayed) * 100;
+      const avgDep = depSamples > 0 ? depDelaySum / depSamples : 0;
+      kpisEl.appendChild(renderKpi("Kirimiskyky", fmtPct(recPct), `${fmtNum(recovered)} / ${fmtNum(depDelayed)} kiri (lähtö ${fmtDelayNum(avgDep)})`));
+    } else if (causes.length) {
+      const topCode = causeCodes[causes[0][0]] || "";
+      const topName = state.causeMap.get(topCode) || topCode || "–";
+      kpisEl.appendChild(renderKpi("Yleisin syy", topName, `${fmtNum(causes[0][1])} merkintää`));
+    } else {
+      kpisEl.appendChild(renderKpi("Kirimiskyky", "–", "Ei riittävästi lähtöviiveitä"));
+    }
+
+    // Vuosikuvaaja + vakavuusjakauma + Top 3 syyt
+    if (operated > 0 || yearly.length) {
+      gridEl.hidden = false;
+      renderTrainYearlySvg(yearlyEl, yearly);
+
+      const bTotal = buckets.reduce((s, v) => s + (v || 0), 0) || 1;
+      BUCKET_META.forEach((meta, i) => {
+        const cnt = buckets[i] || 0;
+        const pct = (cnt / bTotal) * 100;
+        const fill = el("div", { class: `tp-bar-fill ${meta.cls}` });
+        fill.style.setProperty("width", `${pct.toFixed(1)}%`);
+        bucketsEl.appendChild(
+          el("div", { class: "tp-bar-row" }, [
+            el("span", { class: "tp-bar-label", text: meta.label }),
+            el("div", { class: "tp-bar-track" }, fill),
+            el("span", { class: "tp-bar-val", text: `${fmtPct(pct)} (${fmtNum(cnt)})` }),
+          ])
+        );
+      });
+
+      if (causes.length) {
+        causesWrap.hidden = false;
+        const maxCauseCnt = causes[0][1] || 1;
+        causes.forEach(([cIdx, cnt]) => {
+          const code = causeCodes[cIdx] || "";
+          const name = state.causeMap.get(code) || code || "Tuntematon";
+          const pct = (cnt / maxCauseCnt) * 100;
+          const fill = el("div", { class: "tp-bar-fill is-warn" });
+          fill.style.setProperty("width", `${pct.toFixed(1)}%`);
+          causesEl.appendChild(
+            el("div", { class: "tp-bar-row" }, [
+              el("span", { class: "tp-bar-label", text: name, title: name }),
+              el("div", { class: "tp-bar-track" }, fill),
+              el("span", { class: "tp-bar-val", text: `${fmtNum(cnt)} kpl` }),
+            ])
+          );
+        });
+      }
+    }
+
+    // Viikonpäiväprofiili Ma-Su
+    if (weekdays.some((w) => w && w[0] > 0)) {
+      wdWrap.hidden = false;
+      WEEKDAY_LABELS.forEach((dayLabel, idx) => {
+        const slot = weekdays[idx] || [0, 0, 0];
+        const wOp = slot[0] || 0;
+        const wOt = slot[1] || 0;
+        const wDs = slot[2] || 0;
+        const wPct = wOp > 0 ? (wOt / wOp) * 100 : null;
+        const wAvg = wOp > 0 ? wDs / wOp : null;
+        const tone = wPct === null ? "" : ` ${punctToneClass(wPct)}`;
+        wdEl.appendChild(
+          el("div", { class: `tp-wd-tile${tone}` }, [
+            el("span", { class: "tp-wd-day", text: dayLabel }),
+            el("b", { class: "tp-wd-pct", text: wPct !== null ? fmtPct(wPct) : "–" }),
+            el("span", { class: "tp-wd-meta", text: wAvg !== null ? `${fmtDelayNum(wAvg)} · ${fmtNum(wOp)}` : "Ei vuoroja" }),
+          ])
+        );
+      });
+    }
+
+    // Viimeisimmät 20 kulkua
+    if (recent.length) {
+      recentWrap.hidden = false;
+      recent.forEach((run) => {
+        const rDate = run[0];
+        const rCanc = Boolean(run[1]);
+        const rPeak = run[2] || 0;
+        const rFinal = run[3] != null ? Math.max(0, run[3]) : rPeak;
+        const rCauseIdx = run[4];
+        const rCauseCode = rCauseIdx >= 0 ? causeCodes[rCauseIdx] || "" : "";
+        const rCauseName = rCauseCode ? (state.causeMap.get(rCauseCode) || rCauseCode) : "";
+        const isCurrent = rDate === currentDate;
+        recentBody.appendChild(
+          el("tr", { class: isCurrent ? "is-current" : "", "aria-current": isCurrent ? "date" : null }, [
+            el("td", { class: "mono", text: fmtDateWithWeekdayFi(rDate) }),
+            el("td", null, delayBadge(rFinal, rCanc)),
+            el("td", { class: "mono", text: rCanc ? "–" : rPeak > 0 ? `+${rPeak} min` : "0 min" }),
+            el("td", { class: "tp-cause-cell", text: rCauseName || "–", title: rCauseName || "" }),
+            el(
+              "td",
+              null,
+              isCurrent
+                ? el("span", { class: "tp-badge is-ok", text: "Nykyinen" })
+                : el("button", {
+                    class: "tp-train-link",
+                    type: "button",
+                    text: "Näytä",
+                    on: { click: () => navigateToTrain(trainNumber, rDate, { replaceHistory: true }) },
+                  })
+            ),
+          ])
+        );
+      });
+    }
+  }
+
   async function loadTrainDetails(num, dateStr) {
-    if (!num || !dateStr) return;
+    const trainNum = Number(num);
+    if (!Number.isFinite(trainNum) || trainNum <= 0 || !dateStr) return;
+    const seq = ++state.trainLoadSeq;
     destroyTrainMiniMap();
-    $("trainResult").hidden = false;
+    state.selectedTrain = null;
+    state.selectedTrainNum = trainNum;
+    state.selectedTrainDate = dateStr;
+    state.selectedTrainComp = null;
+    state.selectedTrainLoc = null;
+    document.title = `Juna ${trainNum} (${fmtDateFi(dateStr)}) · ${DEFAULT_PAGE_TITLE}`;
+
     const head = $("trainHeaderCard");
     clear(head);
-    head.appendChild(el("div", { class: "muted", text: `Haetaan junan ${num} tietoja…` }));
+    head.appendChild(el("h2", { id: "trainFocusHeading", tabindex: "-1", text: `Juna ${trainNum} · ${fmtDateFi(dateStr)}` }));
+    head.appendChild(el("div", { class: "muted", text: `Haetaan junan ${trainNum} tietoja…` }));
+    $("trainCompCard").hidden = true;
+    $("trainDelayChartCard").hidden = true;
+    $("trainTimetableCard").hidden = true;
+    renderTrainFavs();
+    setTrainFocusMode(true, { moveFocus: true });
+
+    // Käynnistä historiayhteenveto rinnakkain live-hakujen kanssa
+    renderTrainHistoryCard(trainNum, dateStr, seq);
+
     try {
       await Promise.all([loadStations().catch(() => []), loadCauseMetadata().catch(() => {})]);
+      if (seq !== state.trainLoadSeq) return;
       const [details, comp, locRes] = await Promise.all([
-        apiGet(`/trains/${encodeURIComponent(dateStr)}/${encodeURIComponent(num)}`),
-        apiGet(`/compositions/${encodeURIComponent(dateStr)}/${encodeURIComponent(num)}`).catch(() => null),
+        apiGet(`/trains/${encodeURIComponent(dateStr)}/${encodeURIComponent(trainNum)}`),
+        apiGet(`/compositions/${encodeURIComponent(dateStr)}/${encodeURIComponent(trainNum)}`).catch(() => null),
         dateStr === todayIso()
-          ? apiGet(`/train-locations/latest/${encodeURIComponent(num)}`).catch(() => [])
+          ? apiGet(`/train-locations/latest/${encodeURIComponent(trainNum)}`).catch(() => [])
           : Promise.resolve([]),
         ensureMessages(false).catch(() => []),
       ]);
+      if (seq !== state.trainLoadSeq) return;
       const train = Array.isArray(details) ? details[0] : null;
       if (!train) {
         clear(head);
-        head.appendChild(el("div", { class: "muted", text: `Junaa ${num} ei löytynyt päivälle ${dateStr}.` }));
+        head.appendChild(el("h2", { id: "trainFocusHeading", tabindex: "-1", text: `Juna ${trainNum} · ${fmtDateFi(dateStr)}` }));
+        head.appendChild(
+          el("div", {
+            class: "muted",
+            text: `Junaa ${trainNum} ei löytynyt päivälle ${fmtDateFi(dateStr)}. Katso alta junan kulkuhistoria ja valitse jokin viimeaikainen vuoropäivä.`,
+          })
+        );
         $("trainCompCard").hidden = true;
         $("trainDelayChartCard").hidden = true;
+        $("trainTimetableCard").hidden = true;
         clear($("trainRowsBody"));
-        state.selectedTrain = null;
-        state.selectedTrainComp = null;
-        state.selectedTrainLoc = null;
         return;
       }
       const loc =
         dateStr === todayIso()
-          ? ((Array.isArray(locRes) && locRes[0]) || state.locationsByTrain.get(Number(num)) || null)
+          ? ((Array.isArray(locRes) && locRes[0]) || state.locationsByTrain.get(trainNum) || null)
           : null;
       state.selectedTrain = train;
-      state.selectedTrainDate = dateStr;
       state.selectedTrainComp = comp;
       state.selectedTrainLoc = loc;
-      if (loc) state.locationsByTrain.set(Number(num), loc);
+      if (loc) state.locationsByTrain.set(trainNum, loc);
+      document.title = `${trainTitle(train)} (${fmtDateFi(dateStr)}) · ${DEFAULT_PAGE_TITLE}`;
       renderTrainFavs();
 
       renderTrainHeroCard(train, comp, loc, dateStr, false);
@@ -2382,10 +2895,16 @@
         compCard.hidden = true;
       }
 
+      $("trainTimetableCard").hidden = false;
       renderTrainTimetableRows(train);
     } catch (e) {
+      if (seq !== state.trainLoadSeq) return;
       clear(head);
-      head.appendChild(el("div", { class: "muted", text: "Junan tietojen haku epäonnistui." }));
+      head.appendChild(el("h2", { id: "trainFocusHeading", tabindex: "-1", text: `Juna ${trainNum} · ${fmtDateFi(dateStr)}` }));
+      head.appendChild(el("div", { class: "muted", text: "Junan reaaliaikaisten tietojen haku epäonnistui." }));
+      $("trainCompCard").hidden = true;
+      $("trainDelayChartCard").hidden = true;
+      $("trainTimetableCard").hidden = true;
     }
   }
 
@@ -2411,7 +2930,7 @@
       const d = currentTrainDelay(t);
       body.appendChild(
         el("tr", null, [
-          el("td", null, el("button", { class: "tp-train-link", type: "button", text: trainTitle(t), on: { click: () => openTrainDetails(t.trainNumber, t.departureDate) } })),
+          el("td", null, el("button", { class: "tp-train-link", type: "button", text: trainTitle(t), on: { click: () => openTrainDetails(t.trainNumber, t.departureDate, { fromBaseSearch: true }) } })),
           el("td", { text: t.operatorShortCode || "–" }),
           el("td", { text: CAT_LABELS[t.trainCategory] || t.trainCategory }),
           el("td", { text: `${stationName(r.origin)} → ${stationName(r.dest)}` }),
@@ -4242,18 +4761,24 @@
   function applyDeepLinkFromHash() {
     const raw = location.hash.slice(1);
     const qIdx = raw.indexOf("?");
-    if (qIdx < 0) return;
-    const tab = raw.slice(0, qIdx);
-    const params = new URLSearchParams(raw.slice(qIdx + 1));
-    if (tab === "junat" && params.get("n")) {
-      const n = Number(params.get("n"));
-      const d = params.get("d") || todayIso();
-      if (n > 0) {
-        $("trainNumInput").value = String(n);
-        $("trainDateInput").value = d;
-        loadTrainDetails(n, d);
+    const tab = qIdx < 0 ? raw : raw.slice(0, qIdx);
+    const params = qIdx < 0 ? new URLSearchParams() : new URLSearchParams(raw.slice(qIdx + 1));
+    if (tab === "junat") {
+      if (params.get("n")) {
+        const n = Number(params.get("n"));
+        const d = params.get("d") || todayIso();
+        if (n > 0) {
+          $("trainNumInput").value = String(n);
+          $("trainDateInput").value = d;
+          loadTrainDetails(n, d);
+        }
+      } else if (state.selectedTrainNum !== null || !$("trainResult").hidden) {
+        closeTrainDetails({ updateHash: false, focusSearch: false });
       }
-    } else if (tab === "asemat" && params.get("s")) {
+      return;
+    }
+    if (qIdx < 0) return;
+    if (tab === "asemat" && params.get("s")) {
       const code = params.get("s").toUpperCase();
       loadStations().then(() => {
         const st = state.stationMap.get(code);
@@ -4524,20 +5049,56 @@
       else state.map.removeLayer(state.mapLayers.vayla);
     });
 
-    // Junatiedot
+    // Junatiedot & fokusnäkymä
     $("trainDateInput").value = todayIso();
     $("trainLoadBtn").addEventListener("click", () => {
       const n = Number($("trainNumInput").value);
       const d = $("trainDateInput").value || todayIso();
-      if (n > 0) loadTrainDetails(n, d);
+      if (n > 0) openTrainDetails(n, d, { fromBaseSearch: true });
     });
-    $("trainFavBtn").addEventListener("click", () => {
-      if (!state.selectedTrain) return;
-      const num = state.selectedTrain.trainNumber;
-      const favs = readStorageList(FAV_TRAINS_KEY);
-      const next = favs.includes(num) ? favs.filter((x) => x !== num) : [...favs, num];
-      writeStorageList(FAV_TRAINS_KEY, next);
-      renderTrainFavs();
+    $("trainFavBtn").addEventListener("click", toggleSelectedTrainFav);
+    $("trainFocusFavBtn").addEventListener("click", toggleSelectedTrainFav);
+    $("trainBackBaseBtn").addEventListener("click", () => {
+      closeTrainDetails({ updateHash: true, focusSearch: true });
+    });
+    $("trainBackOriginBtn").addEventListener("click", () => {
+      const ret = state.trainReturnTab;
+      closeTrainDetails({ updateHash: false, focusSearch: false });
+      if (ret) tabsApi.goTab(ret);
+    });
+    $("trainFocusPrevDay").addEventListener("click", () => {
+      if (state.selectedTrainNum !== null) {
+        navigateToTrain(state.selectedTrainNum, shiftDateIso(state.selectedTrainDate, -1), { replaceHistory: true });
+      }
+    });
+    $("trainFocusNextDay").addEventListener("click", () => {
+      if (state.selectedTrainNum !== null) {
+        navigateToTrain(state.selectedTrainNum, shiftDateIso(state.selectedTrainDate, 1), { replaceHistory: true });
+      }
+    });
+    $("trainFocusTodayBtn").addEventListener("click", () => {
+      if (state.selectedTrainNum !== null) {
+        navigateToTrain(state.selectedTrainNum, todayIso(), { replaceHistory: true });
+      }
+    });
+    $("trainFocusDate").addEventListener("change", (e) => {
+      const val = e.target.value;
+      if (val && state.selectedTrainNum !== null) {
+        navigateToTrain(state.selectedTrainNum, val, { replaceHistory: true });
+      }
+    });
+    $("tabbtn-junat").addEventListener("click", () => {
+      if (state.activeTab === "junat" && state.selectedTrainNum !== null && location.hash.slice(1) === "junat") {
+        closeTrainDetails({ updateHash: false, focusSearch: true });
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      if (state.activeTab !== "junat" || state.selectedTrainNum === null) return;
+      const active = document.activeElement;
+      if (active && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return;
+      if (document.querySelector(".leaflet-popup")) return;
+      closeTrainDetails({ updateHash: true, focusSearch: true });
     });
     $("advSearchBtn").addEventListener("click", renderAdvancedSearch);
 

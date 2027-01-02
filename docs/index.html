@@ -42,9 +42,9 @@
   <nav class="tabs" role="tablist" aria-label="Näkymät">
     <button class="tab" role="tab" id="tabbtn-tilanne" data-tab="tilanne" aria-controls="tab-tilanne" type="button">Tilannekuva</button>
     <button class="tab" role="tab" id="tabbtn-asemat" data-tab="asemat" aria-controls="tab-asemat" type="button">Asemataulu</button>
+    <button class="tab" role="tab" id="tabbtn-junat" data-tab="junat" aria-controls="tab-junat" type="button">Junatiedot</button>
     <button class="tab" role="tab" id="tabbtn-kartta" data-tab="kartta" aria-controls="tab-kartta" type="button">Kartta</button>
     <button class="tab" role="tab" id="tabbtn-verkko" data-tab="verkko" aria-controls="tab-verkko" type="button">Rataverkko</button>
-    <button class="tab" role="tab" id="tabbtn-junat" data-tab="junat" aria-controls="tab-junat" type="button">Junatiedot</button>
     <button class="tab" role="tab" id="tabbtn-kaavio" data-tab="kaavio" aria-controls="tab-kaavio" type="button">Kulkukaavio</button>
     <button class="tab" role="tab" id="tabbtn-tilastot" data-tab="tilastot" aria-controls="tab-tilastot" type="button">Tilastot</button>
   </nav>
@@ -246,7 +246,185 @@
       </section>
     </div>
 
-    <!-- 3. KARTTA -->
+    <!-- 3. JUNATIEDOT & HAKU -->
+    <div class="tabpanel" id="tab-junat" role="tabpanel" aria-labelledby="tabbtn-junat" hidden>
+      <section class="panel" id="trainSearchPanel">
+        <header>
+          <div>
+            <h2>Hae yksittäistä junaa</h2>
+            <span class="eyebrow">Pysähdysaikataulu, raiteet, viivesyyt, kalustokokoonpano ja kulkuhistoria</span>
+          </div>
+          <button class="btn btn-sm" id="trainFavBtn" type="button" hidden>Lisää suosikkeihin</button>
+        </header>
+        <div class="tp-toolbar">
+          <label class="tp-field">
+            <span class="tp-field-label">Junan numero</span>
+            <input id="trainNumInput" class="tp-input tp-input-num" type="number" min="1" placeholder="Esim. 27">
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Lähtöpäivä</span>
+            <input id="trainDateInput" class="tp-input" type="date">
+          </label>
+          <button class="btn btn-primary" id="trainLoadBtn" type="button">Hae juna</button>
+        </div>
+        <div id="trainFavBar" class="tp-fav-row" hidden>
+          <span class="eyebrow">Suosikit:</span>
+          <div class="chips" id="trainFavChips"></div>
+        </div>
+      </section>
+
+      <div id="trainResult" hidden>
+        <div class="panel tp-train-focus-bar" id="trainFocusBar">
+          <div class="tp-train-focus-nav">
+            <button class="btn btn-sm" id="trainBackBaseBtn" type="button">← Palaa perusnäkymään</button>
+            <button class="btn btn-sm" id="trainBackOriginBtn" type="button" hidden></button>
+          </div>
+          <div class="tp-train-focus-actions">
+            <button class="btn btn-sm" id="trainFocusPrevDay" type="button">← Edellinen</button>
+            <label class="visually-hidden" for="trainFocusDate">Lähtöpäivä</label>
+            <input id="trainFocusDate" class="tp-input tp-input-sm" type="date">
+            <button class="btn btn-sm" id="trainFocusNextDay" type="button">Seuraava →</button>
+            <button class="btn btn-sm" id="trainFocusTodayBtn" type="button" hidden>Tänään</button>
+            <button class="btn btn-sm" id="trainFocusFavBtn" type="button" aria-pressed="false">Lisää suosikkeihin</button>
+          </div>
+        </div>
+
+        <article class="panel tp-train-card" id="trainHeaderCard"></article>
+
+        <section class="panel tp-train-history" id="trainHistoryCard" hidden>
+          <header>
+            <div>
+              <h2>Junan kulut historiassa</h2>
+              <span class="eyebrow" id="trainHistorySub"></span>
+            </div>
+            <span class="tp-badge" id="trainHistoryVerdictBadge" hidden></span>
+          </header>
+          <p class="tp-hist-verdict" id="trainHistorySummary"></p>
+          <div class="kpis six" id="trainHistoryKpis"></div>
+          <div class="two-eq tp-hist-grid" id="trainHistoryGrid" hidden>
+            <div>
+              <h3>Täsmällisyys vuosittain</h3>
+              <div id="trainHistoryYearly" class="tp-chart-box"></div>
+            </div>
+            <div>
+              <h3>Viiveiden vakavuusjakauma</h3>
+              <div id="trainHistoryBuckets" class="tp-bars-list"></div>
+              <div id="trainHistoryCausesWrap" class="tp-sub-section" hidden>
+                <h3 class="tp-sub-section-title">Yleisimmät myöhästymissyyt</h3>
+                <div id="trainHistoryCauses" class="tp-bars-list"></div>
+              </div>
+            </div>
+          </div>
+          <div class="tp-sub-section" id="trainHistoryWeekdaysWrap" hidden>
+            <h3 class="tp-sub-section-title">Täsmällisyys viikonpäivittäin (Ma–Su)</h3>
+            <div id="trainHistoryWeekdays" class="tp-wd-strip"></div>
+          </div>
+          <div class="tp-sub-section" id="trainHistoryRecentWrap" hidden>
+            <h3 class="tp-sub-section-title" id="trainHistoryRecentTitle">Viimeisimmät kulut</h3>
+            <div class="tp-table-wrap" tabindex="0" role="region" aria-labelledby="trainHistoryRecentTitle">
+              <table class="tp-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Päivä</th>
+                    <th scope="col">Saapuminen</th>
+                    <th scope="col">Huippuviive</th>
+                    <th scope="col">Syy</th>
+                    <th scope="col">Vuoro</th>
+                  </tr>
+                </thead>
+                <tbody id="trainHistoryRecentBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="trainDelayChartCard" hidden>
+          <header>
+            <h2>Viiveen kehitys matkalla</h2>
+            <span class="eyebrow" id="trainDelayChartSub"></span>
+          </header>
+          <div id="trainDelayChart" class="tp-chart-box"></div>
+        </section>
+        <section class="panel" id="trainCompCard" hidden>
+          <header>
+            <h2>Kalustokokoonpano</h2>
+            <span class="eyebrow" id="trainCompSub"></span>
+          </header>
+          <div id="trainCompBody" class="tp-comp-sections"></div>
+        </section>
+        <section class="panel" id="trainTimetableCard">
+          <header>
+            <h2>Aikataulu ja pysähdykset</h2>
+            <span class="eyebrow" id="trainRowsSub"></span>
+          </header>
+          <div class="tp-table-wrap">
+            <table class="tp-table">
+              <thead>
+                <tr>
+                  <th scope="col">Asema</th>
+                  <th scope="col">Tapahtuma</th>
+                  <th scope="col">Aikataulu</th>
+                  <th scope="col">Ennuste / toteutunut</th>
+                  <th scope="col">Raide</th>
+                  <th scope="col">Viive</th>
+                  <th scope="col">Syy</th>
+                </tr>
+              </thead>
+              <tbody id="trainRowsBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel" id="trainAdvPanel">
+        <header>
+          <div>
+            <h2>Tarkennettu haku matkalla olevista junista</h2>
+            <span class="eyebrow" id="advCountLabel">Suodata operaattorin, luokan, tyypin tai viiveen mukaan</span>
+          </div>
+        </header>
+        <div class="tp-adv-filters">
+          <label class="tp-field">
+            <span class="tp-field-label">Luokka</span>
+            <select id="advCategory" class="tp-select">
+              <option value="">Kaikki</option>
+              <option value="Long-distance">Kaukoliikenne</option>
+              <option value="Commuter">Lähiliikenne</option>
+              <option value="Cargo">Tavaraliikenne</option>
+            </select>
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Operaattori</span>
+            <input id="advOperator" class="tp-input" type="text" placeholder="Esim. vr">
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Junatyyppi</span>
+            <input id="advType" class="tp-input" type="text" placeholder="Esim. IC, S, HL, T">
+          </label>
+          <label class="tp-field">
+            <span class="tp-field-label">Min. viive (min)</span>
+            <input id="advMinDelay" class="tp-input tp-input-num" type="number" min="0" value="0">
+          </label>
+          <button class="btn btn-sm" id="advSearchBtn" type="button">Suodata</button>
+        </div>
+        <div class="tp-table-wrap">
+          <table class="tp-table">
+            <thead>
+              <tr>
+                <th scope="col">Juna</th>
+                <th scope="col">Operaattori</th>
+                <th scope="col">Luokka</th>
+                <th scope="col">Reitti</th>
+                <th scope="col">Viive</th>
+              </tr>
+            </thead>
+            <tbody id="advBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- 4. KARTTA -->
     <div class="tabpanel" id="tab-kartta" role="tabpanel" aria-labelledby="tabbtn-kartta" hidden>
       <section class="panel tp-map-panel">
         <header>
@@ -280,7 +458,7 @@
       </section>
     </div>
 
-    <!-- 4. RATAVERKKO & HEATMAP -->
+    <!-- 5. RATAVERKKO & HEATMAP -->
     <div class="tabpanel" id="tab-verkko" role="tabpanel" aria-labelledby="tabbtn-verkko" hidden>
       <section class="panel">
         <div class="subbar">
@@ -394,122 +572,7 @@
       </section>
     </div>
 
-    <!-- 5. JUNATIEDOT & HAKU -->
-    <div class="tabpanel" id="tab-junat" role="tabpanel" aria-labelledby="tabbtn-junat" hidden>
-      <section class="panel">
-        <header>
-          <div>
-            <h2>Hae yksittäistä junaa</h2>
-            <span class="eyebrow">Pysähdysaikataulu, raiteet, viivesyyt ja kalustokokoonpano</span>
-          </div>
-          <button class="btn btn-sm" id="trainFavBtn" type="button" hidden>Lisää suosikkeihin</button>
-        </header>
-        <div class="tp-toolbar">
-          <label class="tp-field">
-            <span class="tp-field-label">Junan numero</span>
-            <input id="trainNumInput" class="tp-input tp-input-num" type="number" min="1" placeholder="Esim. 27">
-          </label>
-          <label class="tp-field">
-            <span class="tp-field-label">Lähtöpäivä</span>
-            <input id="trainDateInput" class="tp-input" type="date">
-          </label>
-          <button class="btn btn-primary" id="trainLoadBtn" type="button">Hae juna</button>
-        </div>
-        <div id="trainFavBar" class="tp-fav-row" hidden>
-          <span class="eyebrow">Suosikit:</span>
-          <div class="chips" id="trainFavChips"></div>
-        </div>
-      </section>
-
-      <div id="trainResult" hidden>
-        <article class="panel tp-train-card" id="trainHeaderCard"></article>
-        <section class="panel" id="trainDelayChartCard" hidden>
-          <header>
-            <h2>Viiveen kehitys matkalla</h2>
-            <span class="eyebrow" id="trainDelayChartSub"></span>
-          </header>
-          <div id="trainDelayChart" class="tp-chart-box"></div>
-        </section>
-        <section class="panel" id="trainCompCard" hidden>
-          <header>
-            <h2>Kalustokokoonpano</h2>
-            <span class="eyebrow" id="trainCompSub"></span>
-          </header>
-          <div id="trainCompBody" class="tp-comp-sections"></div>
-        </section>
-        <section class="panel">
-          <header>
-            <h2>Aikataulu ja pysähdykset</h2>
-            <span class="eyebrow" id="trainRowsSub"></span>
-          </header>
-          <div class="tp-table-wrap">
-            <table class="tp-table">
-              <thead>
-                <tr>
-                  <th>Asema</th>
-                  <th>Tapahtuma</th>
-                  <th>Aikataulu</th>
-                  <th>Ennuste / toteutunut</th>
-                  <th>Raide</th>
-                  <th>Viive</th>
-                  <th>Syy</th>
-                </tr>
-              </thead>
-              <tbody id="trainRowsBody"></tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
-      <section class="panel">
-        <header>
-          <div>
-            <h2>Tarkennettu haku matkalla olevista junista</h2>
-            <span class="eyebrow" id="advCountLabel">Suodata operaattorin, luokan, tyypin tai viiveen mukaan</span>
-          </div>
-        </header>
-        <div class="tp-adv-filters">
-          <label class="tp-field">
-            <span class="tp-field-label">Luokka</span>
-            <select id="advCategory" class="tp-select">
-              <option value="">Kaikki</option>
-              <option value="Long-distance">Kaukoliikenne</option>
-              <option value="Commuter">Lähiliikenne</option>
-              <option value="Cargo">Tavaraliikenne</option>
-            </select>
-          </label>
-          <label class="tp-field">
-            <span class="tp-field-label">Operaattori</span>
-            <input id="advOperator" class="tp-input" type="text" placeholder="Esim. vr">
-          </label>
-          <label class="tp-field">
-            <span class="tp-field-label">Junatyyppi</span>
-            <input id="advType" class="tp-input" type="text" placeholder="Esim. IC, S, HL, T">
-          </label>
-          <label class="tp-field">
-            <span class="tp-field-label">Min. viive (min)</span>
-            <input id="advMinDelay" class="tp-input tp-input-num" type="number" min="0" value="0">
-          </label>
-          <button class="btn btn-sm" id="advSearchBtn" type="button">Suodata</button>
-        </div>
-        <div class="tp-table-wrap">
-          <table class="tp-table">
-            <thead>
-              <tr>
-                <th>Juna</th>
-                <th>Operaattori</th>
-                <th>Luokka</th>
-                <th>Reitti</th>
-                <th>Viive</th>
-              </tr>
-            </thead>
-            <tbody id="advBody"></tbody>
-          </table>
-        </div>
-      </section>
-    </div>
-
-    <!-- 5. KULKUKAAVIO -->
+    <!-- 6. KULKUKAAVIO -->
     <div class="tabpanel" id="tab-kaavio" role="tabpanel" aria-labelledby="tabbtn-kaavio" hidden>
       <section class="panel">
         <header>
@@ -572,7 +635,7 @@
       </section>
     </div>
 
-    <!-- 6. TILASTOT -->
+    <!-- 7. TILASTOT -->
     <div class="tabpanel" id="tab-tilastot" role="tabpanel" aria-labelledby="tabbtn-tilastot" hidden>
       <section class="panel">
         <div class="subbar">

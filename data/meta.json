@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2027-01-02T02:08:06Z",
+  "updatedAt": "2027-01-02T06:53:25Z",
   "latestDate": "2027-01-01",
   "years": [
     2020,
@@ -14,6 +14,8 @@
   "dbRowCount": 4242409,
   "totalTrains": 3203275,
   "statsBytes": 265499,
-  "networkBytes": 589719,
-  "networkDays": 2558
+  "networkBytes": 589717,
+  "networkDays": 2558,
+  "trainHistoryCount": 10249,
+  "trainHistoryBytes": 7069524
 }

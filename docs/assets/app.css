@@ -1369,6 +1369,129 @@
     text-align: center;
   }
 }
+
+/* Fokusnäkymä ja junan kulkuhistoria */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.tp-train-focus-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 12px 16px;
+}
+
+.tp-train-focus-nav,
+.tp-train-focus-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tp-train-focus-bar .btn {
+  min-height: 34px;
+}
+
+.tp-train-history {
+  container: train-history / inline-size;
+  display: grid;
+  gap: 16px;
+}
+
+.tp-hist-verdict {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-s);
+  background: var(--soft);
+  border: 1px solid var(--edge);
+  color: var(--ink);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.tp-hist-grid {
+  margin-top: 2px;
+}
+
+.tp-hist-grid h3 {
+  margin: 0 0 10px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.tp-wd-strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tp-wd-tile {
+  display: grid;
+  gap: 2px;
+  padding: 10px 10px 9px;
+  border-radius: var(--radius-s);
+  background: var(--soft);
+  border: 1px solid var(--edge);
+  border-top: 3px solid var(--edge);
+  font-size: 0.78125rem;
+}
+
+.tp-wd-tile.is-ok { border-top-color: var(--tp-ok); }
+.tp-wd-tile.is-warn { border-top-color: var(--tp-warn); }
+.tp-wd-tile.is-late { border-top-color: var(--tp-late); }
+.tp-wd-tile.is-severe { border-top-color: var(--tp-severe); }
+
+.tp-wd-day {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tp-wd-pct {
+  font-family: var(--f-num);
+  font-size: 1rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.tp-wd-meta {
+  font-size: 0.71875rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@container train-history (inline-size < 620px) {
+  .tp-wd-strip {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  }
+}
+
+.tp-table tr.is-current td {
+  background: color-mix(in srgb, var(--brand) 8%, transparent);
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
 }
 
 /* Kerrostamaton Leaflet-ylikirjoituslohko: leaflet.css on kerrostamaton, joten sen
